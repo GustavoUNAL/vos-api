@@ -75,11 +75,17 @@ export class PlatformOperatingExpensesService {
       aguaCOP: byKind.AGUA ?? 0,
       energiaCOP: byKind.ENERGIA ?? 0,
       internetCOP: byKind.INTERNET ?? 0,
+      arriendoCOP: byKind.ARRIENDO ?? 0,
+      gasCOP: byKind.GAS ?? 0,
+      aseoCOP: byKind.ASEO ?? 0,
       otherCOP: byKind.OTHER ?? 0,
       totalCOP:
         (byKind.AGUA ?? 0) +
         (byKind.ENERGIA ?? 0) +
         (byKind.INTERNET ?? 0) +
+        (byKind.ARRIENDO ?? 0) +
+        (byKind.GAS ?? 0) +
+        (byKind.ASEO ?? 0) +
         (byKind.OTHER ?? 0),
       items: rows.map((r) => this.serialize(r)),
     };

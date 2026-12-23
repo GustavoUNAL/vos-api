@@ -359,12 +359,138 @@ export class PlatformInventoryService {
     });
   }
 
+  async listDuplicates(tenant: TenantContext) {
+    const items = await this.prisma.inventoryItem.findMany({
+      where: { companyId: tenant.companyId, active: true },
+      select: {
+        id: true,
+        name: true,
+        unit: true,
+        quantity: true,
+        createdAt: true,
+        recipeIngredients: { select: { id: true } },
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+    const groups = new Map<
+      string,
+      {
+        name: string;
+        unit: string;
+        items: Array<{
+          id: string;
+          quantity: number;
+          recipeUses: number;
+        }>;
+      }
+    >();
+    for (const item of items) {
+      const key = `${item.name.trim().toLowerCase()}::${item.unit.trim().toLowerCase()}`;
+      const group = groups.get(key) ?? {
+        name: item.name.trim(),
+        unit: item.unit.trim() || 'und',
+        items: [],
+      };
+      group.items.push({
+        id: item.id,
+        quantity: Number(item.quantity),
+        recipeUses: item.recipeIngredients.length,
+      });
+      groups.set(key, group);
+    }
+    const duplicates = [...groups.values()]
+      .filter((g) => g.items.length > 1)
+      .map((g) => ({
+        name: g.name,
+        unit: g.unit,
+        count: g.items.length,
+        totalQuantity: g.items.reduce((sum, row) => sum + row.quantity, 0),
+      }))
+      .sort((a, b) => b.count - a.count);
+    return {
+      groupCount: duplicates.length,
+      extraItems: duplicates.reduce((sum, g) => sum + g.count - 1, 0),
+      duplicates,
+    };
+  }
+
+  async mergeDuplicates(tenant: TenantContext) {
+    const items = await this.prisma.inventoryItem.findMany({
+      where: { companyId: tenant.companyId, active: true },
+      include: { recipeIngredients: { select: { id: true, recipeId: true, quantity: true } } },
+      orderBy: { createdAt: 'asc' },
+    });
+    const groups = new Map<string, typeof items>();
+    for (const item of items) {
+      const key = `${item.name.trim().toLowerCase()}::${item.unit.trim().toLowerCase()}`;
+      const list = groups.get(key) ?? [];
+      list.push(item);
+      groups.set(key, list);
+    }
+
+    let mergedGroups = 0;
+    let archivedItems = 0;
+
+    for (const group of groups.values()) {
+      if (group.length < 2) continue;
+      const canonical = [...group].sort((a, b) => {
+        const recipeDiff = b.recipeIngredients.length - a.recipeIngredients.length;
+        if (recipeDiff !== 0) return recipeDiff;
+        return a.createdAt.getTime() - b.createdAt.getTime();
+      })[0];
+      const extras = group.filter((item) => item.id !== canonical.id);
+      await this.prisma.$transaction(async (tx) => {
+        let quantity = canonical.quantity;
+        for (const extra of extras) {
+          quantity = quantity.add(extra.quantity);
+          for (const ing of extra.recipeIngredients) {
+            const already = await tx.recipeIngredient.findFirst({
+              where: { recipeId: ing.recipeId, inventoryItemId: canonical.id },
+            });
+            if (already) {
+              await tx.recipeIngredient.update({
+                where: { id: already.id },
+                data: { quantity: already.quantity.add(ing.quantity) },
+              });
+              await tx.recipeIngredient.delete({ where: { id: ing.id } });
+            } else {
+              await tx.recipeIngredient.update({
+                where: { id: ing.id },
+                data: { inventoryItemId: canonical.id },
+              });
+            }
+          }
+          await tx.stockMove.updateMany({
+            where: { inventoryItemId: extra.id },
+            data: { inventoryItemId: canonical.id },
+          });
+          await tx.purchaseLotLine.updateMany({
+            where: { inventoryItemId: extra.id },
+            data: { inventoryItemId: canonical.id },
+          });
+          await tx.inventoryItem.update({
+            where: { id: extra.id },
+            data: { active: false, quantity: new Prisma.Decimal(0) },
+          });
+        }
+        await tx.inventoryItem.update({
+          where: { id: canonical.id },
+          data: { quantity },
+        });
+      });
+      mergedGroups += 1;
+      archivedItems += extras.length;
+    }
+
+    return { ok: true, mergedGroups, archivedItems };
+  }
+
   async remove(tenant: TenantContext, id: string) {
     const existing = await this.prisma.inventoryItem.findFirst({
       where: { id, companyId: tenant.companyId },
       include: {
         recipeIngredients: { select: { id: true } },
-        purchaseLotLine: { select: { id: true } },
+        purchaseLotLines: { select: { id: true } },
       },
     });
     if (!existing) throw new NotFoundException('Ítem de inventario no encontrado');
@@ -377,7 +503,7 @@ export class PlatformInventoryService {
       return { ok: true, archived: true };
     }
 
-    if (existing.purchaseLotLine) {
+    if (existing.purchaseLotLines.length > 0) {
       throw new BadRequestException(
         'No se puede eliminar: el ítem está ligado a una compra. Desactívalo en su lugar.',
       );

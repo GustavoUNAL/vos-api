@@ -2,6 +2,7 @@ import { Type } from 'class-transformer';
 import {
   IsArray,
   IsDateString,
+  IsEnum,
   IsNumber,
   IsOptional,
   IsString,
@@ -9,6 +10,7 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
+import { PaymentStatus } from '@prisma/client';
 
 export class PurchaseLotLineInputDto {
   @IsOptional()
@@ -77,6 +79,15 @@ export class CreatePurchaseLotDto {
   @IsOptional()
   @IsString()
   receiptImageDataUrl?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  paymentMethod?: string;
+
+  @IsOptional()
+  @IsEnum(PaymentStatus)
+  paymentStatus?: PaymentStatus;
 }
 
 export class UpdatePurchaseLotDto {
@@ -111,6 +122,15 @@ export class UpdatePurchaseLotDto {
   @IsOptional()
   @IsString()
   receiptImageDataUrl?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  paymentMethod?: string;
+
+  @IsOptional()
+  @IsEnum(PaymentStatus)
+  paymentStatus?: PaymentStatus;
 }
 
 export class ReplacePurchaseLotLinesDto {

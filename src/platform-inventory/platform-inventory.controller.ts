@@ -35,6 +35,18 @@ export class PlatformInventoryController {
     return this.platformInventoryService.listCategories(tenant);
   }
 
+  @Get('duplicates')
+  @RequirePermissions('inventory.view')
+  listDuplicates(@CurrentTenant() tenant: TenantContext) {
+    return this.platformInventoryService.listDuplicates(tenant);
+  }
+
+  @Post('duplicates/merge')
+  @RequirePermissions('inventory.update')
+  mergeDuplicates(@CurrentTenant() tenant: TenantContext) {
+    return this.platformInventoryService.mergeDuplicates(tenant);
+  }
+
   @Get()
   @RequirePermissions('inventory.view')
   findAll(

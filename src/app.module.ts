@@ -27,6 +27,7 @@ import { PlatformAnalyticsModule } from './platform-analytics/platform-analytics
 import { PlatformCashCloseModule } from './platform-cash-close/platform-cash-close.module';
 import { PlatformOperationsModule } from './platform-operations/platform-operations.module';
 import { PlatformOperatingExpensesModule } from './platform-operating-expenses/platform-operating-expenses.module';
+import { PlatformBillsModule } from './platform-bills/platform-bills.module';
 import { PlatformProjectsModule } from './platform-projects/platform-projects.module';
 import { SchedulingEngineModule } from './scheduling-engine/scheduling-engine.module';
 import { PlatformBookingModule } from './platform-booking/platform-booking.module';
@@ -69,6 +70,7 @@ import { BillingModule } from './billing/billing.module';
     PlatformCashCloseModule,
     PlatformOperationsModule,
     PlatformOperatingExpensesModule,
+    PlatformBillsModule,
     PlatformProjectsModule,
     SchedulingEngineModule,
     PlatformBookingModule,

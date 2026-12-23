@@ -3,7 +3,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma, StockMoveType } from '@prisma/client';
+import { PaymentStatus, Prisma, StockMoveType } from '@prisma/client';
 import {
   applyStockDelta,
   reverseStockMoves,
@@ -100,10 +100,14 @@ export class PlatformPurchasesService {
       displayName,
       purchaseDate: lot.purchaseDate.toISOString(),
       supplier: lot.supplier,
+      supplierId: lot.supplierId,
       notes: lot.notes,
       hasReceiptImage: Boolean(lot.receiptImageDataUrl?.trim()),
       itemCount: lot.itemCount,
       totalValue: lot.totalValue?.toString() ?? null,
+      paymentMethod: lot.paymentMethod,
+      paymentStatus: lot.paymentStatus,
+      paidAt: lot.paidAt?.toISOString() ?? null,
       createdAt: lot.createdAt.toISOString(),
       updatedAt: lot.updatedAt.toISOString(),
     };
@@ -284,6 +288,38 @@ export class PlatformPurchasesService {
     return this.formatDetail(lot);
   }
 
+  private async resolveSupplier(
+    tx: Prisma.TransactionClient,
+    tenant: TenantContext,
+    rawName: string | null | undefined,
+  ): Promise<{ supplierId: string | null; supplier: string | null }> {
+    const name = rawName?.trim() || null;
+    if (!name) return { supplierId: null, supplier: null };
+    const existing = await tx.supplier.findFirst({
+      where: {
+        companyId: tenant.companyId,
+        name: { equals: name, mode: 'insensitive' },
+      },
+    });
+    if (existing) {
+      if (!existing.active) {
+        await tx.supplier.update({
+          where: { id: existing.id },
+          data: { active: true },
+        });
+      }
+      return { supplierId: existing.id, supplier: existing.name };
+    }
+    const created = await tx.supplier.create({
+      data: {
+        companyId: tenant.companyId,
+        name,
+        active: true,
+      },
+    });
+    return { supplierId: created.id, supplier: created.name };
+  }
+
   private async persistLines(
     tx: Prisma.TransactionClient,
     tenant: TenantContext,
@@ -308,6 +344,21 @@ export class PlatformPurchasesService {
           throw new BadRequestException('Insumo inválido en línea de compra');
         }
       } else {
+        const unit = line.unit.trim() || 'und';
+        const matched = await tx.inventoryItem.findFirst({
+          where: {
+            companyId: tenant.companyId,
+            active: true,
+            name: { equals: line.lineName.trim(), mode: 'insensitive' },
+            unit: { equals: unit, mode: 'insensitive' },
+          },
+          orderBy: { createdAt: 'asc' },
+        });
+        if (matched) {
+          inventoryItemId = matched.id;
+        }
+      }
+      if (!inventoryItemId) {
         const purchaseCost = new Prisma.Decimal(line.purchaseUnitCostCOP);
         const purchasedQty = new Prisma.Decimal(line.quantityPurchased);
         const inv = await tx.inventoryItem.create({
@@ -413,13 +464,16 @@ export class PlatformPurchasesService {
       throw new BadRequestException('Fecha de compra inválida.');
     }
     const code = await this.nextLotCode(tenant, purchaseDate);
-    const supplier = dto.supplier?.trim() || null;
-    const name = supplier
-      ? `${supplier} · ${bogotaDateKey(purchaseDate)}`
-      : null;
     const receiptImage = dto.receiptImageDataUrl?.trim() || null;
+    const paymentStatus = dto.paymentStatus ?? PaymentStatus.PAID;
+    const paymentMethod = dto.paymentMethod?.trim() || null;
 
     const lot = await this.prisma.$transaction(async (tx) => {
+      const resolved = await this.resolveSupplier(tx, tenant, dto.supplier);
+      const supplier = resolved.supplier;
+      const name = supplier
+        ? `${supplier} · ${bogotaDateKey(purchaseDate)}`
+        : null;
       const row = await tx.purchaseLot.create({
         data: {
           companyId: tenant.companyId,
@@ -427,8 +481,12 @@ export class PlatformPurchasesService {
           name,
           purchaseDate,
           supplier,
+          supplierId: resolved.supplierId,
           notes: dto.notes?.trim() || null,
           receiptImageDataUrl: receiptImage,
+          paymentMethod,
+          paymentStatus,
+          paidAt: paymentStatus === PaymentStatus.PAID ? purchaseDate : null,
         },
       });
 
@@ -479,14 +537,33 @@ export class PlatformPurchasesService {
         throw new BadRequestException('Fecha de compra inválida.');
       }
     }
-    if (dto.supplier !== undefined) data.supplier = dto.supplier?.trim() || null;
     if (dto.notes !== undefined) data.notes = dto.notes?.trim() || null;
+    if (dto.paymentMethod !== undefined) {
+      data.paymentMethod = dto.paymentMethod?.trim() || null;
+    }
+    if (dto.paymentStatus !== undefined) {
+      data.paymentStatus = dto.paymentStatus;
+      data.paidAt =
+        dto.paymentStatus === PaymentStatus.PAID
+          ? existing.paidAt ?? new Date()
+          : null;
+    }
     if (dto.comment !== undefined) data.notes = dto.comment?.trim() || null;
     if (dto.totalValue !== undefined) {
       data.totalValue = new Prisma.Decimal(dto.totalValue);
     }
     if (dto.receiptImageDataUrl !== undefined) {
       data.receiptImageDataUrl = dto.receiptImageDataUrl?.trim() || null;
+    }
+
+    if (dto.supplier !== undefined) {
+      const resolved = await this.prisma.$transaction((tx) =>
+        this.resolveSupplier(tx, tenant, dto.supplier),
+      );
+      data.supplier = resolved.supplier;
+      data.supplierRef = resolved.supplierId
+        ? { connect: { id: resolved.supplierId } }
+        : { disconnect: true };
     }
 
     await this.prisma.purchaseLot.update({ where: { id }, data });
@@ -545,6 +622,11 @@ export class PlatformPurchasesService {
   }
 
   async listDistinctSuppliers(tenant: TenantContext) {
+    const catalog = await this.prisma.supplier.findMany({
+      where: { companyId: tenant.companyId, active: true },
+      select: { id: true, name: true },
+      orderBy: { name: 'asc' },
+    });
     const rows = await this.prisma.purchaseLot.findMany({
       where: {
         companyId: tenant.companyId,
@@ -554,10 +636,15 @@ export class PlatformPurchasesService {
       distinct: ['supplier'],
       orderBy: { supplier: 'asc' },
     });
+    const names = new Set<string>();
+    for (const row of catalog) names.add(row.name);
+    for (const row of rows) {
+      const name = row.supplier?.trim();
+      if (name) names.add(name);
+    }
     return {
-      suppliers: rows
-        .map((r) => r.supplier?.trim())
-        .filter((v): v is string => !!v?.length),
+      suppliers: [...names].sort((a, b) => a.localeCompare(b, 'es')),
+      catalog,
     };
   }
 }

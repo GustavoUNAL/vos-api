@@ -74,6 +74,11 @@ enum ShopPaymentMethod {
   CASH
 }
 
+enum PaymentStatus {
+  PENDING
+  PAID
+}
+
 enum StaffShiftStatus {
   OPEN
   CLOSED
@@ -158,6 +163,8 @@ model Company {
   sales            Sale[]
   purchaseLots     PurchaseLot[]
   purchaseLotLines PurchaseLotLine[]
+  suppliers        Supplier[]
+  bills            Bill[]
   staffMembers     StaffMember[]
   staffShifts      StaffShift[]
   shopOrders       ShopOrder[]
@@ -620,7 +627,7 @@ model InventoryItem {
   stockMoves        StockMove[]
   purchaseLotId     String?           @map("purchase_lot_id")
   purchaseLot       PurchaseLot?      @relation(fields: [purchaseLotId], references: [id], onDelete: SetNull)
-  purchaseLotLine   PurchaseLotLine?
+  purchaseLotLines  PurchaseLotLine[]
 
   @@index([companyId], map: "idx_inventory_items_company_id")
   @@index([categoryId], map: "idx_inventory_items_category_id")
@@ -767,6 +774,26 @@ model ShopOrder {
   @@map("shop_orders")
 }
 
+/// Proveedor reutilizable. El nombre en `purchase_lots.supplier` se conserva para listados.
+model Supplier {
+  id        String   @id @default(cuid())
+  companyId String   @map("company_id")
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  name      String
+  phone     String?
+  notes     String?
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  purchaseLots PurchaseLot[]
+  bills        Bill[]
+
+  @@unique([companyId, name], map: "suppliers_company_name_key")
+  @@index([companyId], map: "idx_suppliers_company_id")
+  @@map("suppliers")
+}
+
 model PurchaseLot {
   id           String   @id @default(cuid())
   companyId    String   @map("company_id")
@@ -775,10 +802,15 @@ model PurchaseLot {
   name         String?
   purchaseDate DateTime @map("purchase_date") @db.Timestamptz(6)
   supplier     String?
+  supplierId   String?  @map("supplier_id")
+  supplierRef  Supplier? @relation(fields: [supplierId], references: [id], onDelete: SetNull)
   notes        String?
   receiptImageDataUrl String? @map("receipt_image_data_url") @db.Text
   itemCount    Int      @default(0) @map("item_count")
   totalValue   Decimal? @map("total_value") @db.Decimal(14, 2)
+  paymentMethod String? @map("payment_method")
+  paymentStatus PaymentStatus @default(PAID) @map("payment_status")
+  paidAt       DateTime? @map("paid_at") @db.Timestamptz(6)
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
@@ -790,6 +822,8 @@ model PurchaseLot {
   @@index([companyId], map: "idx_purchase_lots_company_id")
   @@index([companyId, purchaseDate], map: "idx_purchase_lots_company_purchase_date")
   @@index([purchaseDate], map: "idx_purchase_lots_purchase_date")
+  @@index([supplierId], map: "idx_purchase_lots_supplier_id")
+  @@index([companyId, paymentStatus], map: "idx_purchase_lots_company_payment_status")
   @@map("purchase_lots")
 }
 
@@ -836,7 +870,7 @@ model PurchaseLotLine {
   company             Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
   purchaseLotId       String           @map("purchase_lot_id")
   purchaseLot         PurchaseLot      @relation(fields: [purchaseLotId], references: [id], onDelete: Cascade)
-  inventoryItemId     String?          @unique @map("inventory_item_id")
+  inventoryItemId     String?          @map("inventory_item_id")
   inventoryItem       InventoryItem?   @relation(fields: [inventoryItemId], references: [id], onDelete: SetNull)
   categoryId          String?          @map("category_id")
   category            ProductCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
@@ -852,6 +886,7 @@ model PurchaseLotLine {
 
   @@index([purchaseLotId], map: "idx_purchase_lot_lines_lot_id")
   @@index([companyId], map: "idx_purchase_lot_lines_company_id")
+  @@index([inventoryItemId], map: "idx_purchase_lot_lines_inventory_item_id")
   @@map("purchase_lot_lines")
 }
 
@@ -974,6 +1009,9 @@ enum OperatingExpenseKind {
   AGUA
   ENERGIA
   INTERNET
+  ARRIENDO
+  GAS
+  ASEO
   OTHER
 }
 
@@ -994,6 +1032,34 @@ model OperatingExpense {
   @@index([companyId], map: "idx_operating_expenses_company_id")
   @@index([companyId, expenseMonth], map: "idx_operating_expenses_company_month")
   @@map("operating_expenses")
+}
+
+/// Recibo o cuenta por pagar: agua, arriendo, gas, aseo y otros pagos del local.
+model Bill {
+  id            String               @id @default(cuid())
+  companyId     String               @map("company_id")
+  company       Company              @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  kind          OperatingExpenseKind
+  vendor        String?
+  supplierId    String?              @map("supplier_id")
+  supplier      Supplier?            @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  amountCOP     Decimal              @map("amount_cop") @db.Decimal(14, 2)
+  /// Primer día del mes al que corresponde el recibo (YYYY-MM-01).
+  expenseMonth  DateTime             @map("expense_month") @db.Date
+  dueDate       DateTime?            @map("due_date") @db.Date
+  paidAt        DateTime?            @map("paid_at") @db.Timestamptz(6)
+  paymentMethod String?              @map("payment_method")
+  paymentStatus PaymentStatus        @default(PENDING) @map("payment_status")
+  notes         String?
+  receiptImageDataUrl String?        @map("receipt_image_data_url") @db.Text
+  createdAt     DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([companyId], map: "idx_bills_company_id")
+  @@index([companyId, expenseMonth], map: "idx_bills_company_month")
+  @@index([companyId, paymentStatus], map: "idx_bills_company_payment_status")
+  @@index([supplierId], map: "idx_bills_supplier_id")
+  @@map("bills")
 }
 
 enum CashCloseStatus {
