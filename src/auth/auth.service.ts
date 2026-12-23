@@ -175,6 +175,52 @@ export class AuthService {
     };
   }
 
+  private async loadActiveCompanySummary(
+    companyId: string,
+  ): Promise<CompanySummary | null> {
+    const company = await this.prisma.company.findFirst({
+      where: { id: companyId, status: 'ACTIVE' },
+      select: {
+        id: true,
+        name: true,
+        shopSlug: true,
+        businessType: true,
+        companyModules: {
+          where: { isEnabled: true },
+          include: { module: { select: { slug: true } } },
+        },
+      },
+    });
+    if (!company) return null;
+    return {
+      id: company.id,
+      name: company.name,
+      slug: this.companySlugFromName(company.name, company.shopSlug),
+      role: 'platform-admin',
+      modules: company.companyModules.map((cm) => cm.module.slug),
+      businessType: company.businessType ?? null,
+    };
+  }
+
+  private async sessionCompanies(
+    memberships: Awaited<ReturnType<typeof this.loadMemberships>>,
+    extraCompanyId?: string | null,
+  ): Promise<CompanySummary[]> {
+    const companies = memberships
+      .filter((m) => m.company.status === 'ACTIVE')
+      .map((m) => this.membershipToSummary(m));
+    const extraId = extraCompanyId?.trim();
+    if (extraId && !companies.some((c) => c.id === extraId)) {
+      const extra = await this.loadActiveCompanySummary(extraId);
+      if (extra) companies.unshift(extra);
+    }
+    return companies;
+  }
+
+  private operatorSupportUntil(): number {
+    return Math.floor(Date.now() / 1000) + 7 * 24 * 3600;
+  }
+
   private extractPermissions(
     m: Awaited<ReturnType<typeof this.loadMemberships>>[0],
   ): string[] {
@@ -295,15 +341,14 @@ export class AuthService {
     if (!company) {
       throw new BadRequestException('Empresa no encontrada o inactiva');
     }
-    const permissions = readOnlyPermissions(await this.loadAllPermissions());
+    const permissions = await this.loadAllPermissions();
     const payload = {
       ...this.buildPlatformCompanyPayload(user, company, permissions),
-      supportMode: 'read' as const,
+      supportMode: 'write' as const,
+      supportUntil: this.operatorSupportUntil(),
     };
     const signed = await this.signSession(user.id, payload);
-    const companies = allMemberships
-      .filter((m) => m.company.status === 'ACTIVE')
-      .map((m) => this.membershipToSummary(m));
+    const companies = await this.sessionCompanies(allMemberships, company.id);
     return {
       accessToken: signed.accessToken,
       refreshToken: signed.refreshToken,
@@ -852,9 +897,10 @@ export class AuthService {
       : Boolean(jwt.isPlatformAdmin);
 
     const memberships = await this.loadMemberships(jwt.sub);
-    const companies = memberships
-      .filter((m) => m.company.status === 'ACTIVE')
-      .map((m) => this.membershipToSummary(m));
+    const companies = await this.sessionCompanies(
+      memberships,
+      isPlatformAdmin && !jwt.platformView ? jwt.companyId : null,
+    );
 
     if (isPlatformAdmin && jwt.platformView) {
       return this.withUsage(
@@ -869,8 +915,42 @@ export class AuthService {
       );
     }
 
+    if (isPlatformAdmin && !jwt.platformView && jwt.companyId?.trim()) {
+      const company = await this.prisma.company.findFirst({
+        where: { id: jwt.companyId, status: 'ACTIVE' },
+        select: { id: true, name: true, shopSlug: true },
+      });
+      if (company) {
+        const write = supportWriteStillValid({
+          supportMode: jwt.supportMode,
+          supportUntil: jwt.supportUntil,
+        });
+        const permissions = write
+          ? jwt.permissions?.length
+            ? jwt.permissions
+            : await this.loadAllPermissions()
+          : readOnlyPermissions(await this.loadAllPermissions());
+        const payload = {
+          ...this.buildPlatformCompanyPayload(
+            { id: jwt.sub, email: jwt.email, name: jwt.name },
+            company,
+            permissions,
+          ),
+          supportMode: (write ? 'write' : 'read') as 'read' | 'write',
+          ...(write && jwt.supportUntil ? { supportUntil: jwt.supportUntil } : {}),
+        };
+        return this.withUsage(
+          this.withSystemSettings({ ...payload, companies }),
+        );
+      }
+    }
+
+    const activeMemberships = memberships.filter(
+      (m) => m.company.status === 'ACTIVE',
+    );
     const current =
-      memberships.find((m) => m.company.id === jwt.companyId) ?? memberships[0];
+      activeMemberships.find((m) => m.company.id === jwt.companyId) ??
+      activeMemberships[0];
 
     if (current) {
       const payload = this.buildPayload(
@@ -978,7 +1058,7 @@ export class AuthService {
       recordId: companyId,
       companyId,
       userId,
-      newValues: { reason: clean, mode: 'read' },
+      newValues: { reason: clean, mode: 'write' },
     });
     const session = await this.issuePlatformCompanySession(
       user,
@@ -1032,9 +1112,7 @@ export class AuthService {
       newValues: { reason: clean, minutes: span, excludes: ['*.delete', 'dental.write'] },
     });
     const memberships = await this.loadMemberships(jwt.sub);
-    const companies = memberships
-      .filter((m) => m.company.status === 'ACTIVE')
-      .map((m) => this.membershipToSummary(m));
+    const companies = await this.sessionCompanies(memberships, company.id);
     return {
       accessToken: signed.accessToken,
       refreshToken: signed.refreshToken,
@@ -1058,9 +1136,10 @@ export class AuthService {
     });
     if (!user?.active) throw new UnauthorizedException('Sesión inválida');
     const memberships = await this.loadMemberships(user.id);
-    const companies = memberships
-      .filter((m) => m.company.status === 'ACTIVE')
-      .map((m) => this.membershipToSummary(m));
+    const companies = await this.sessionCompanies(
+      memberships,
+      user.isPlatformAdmin && !rotated.platformView ? rotated.companyId : null,
+    );
     if (rotated.platformView || (user.isPlatformAdmin && !rotated.companyId)) {
       const payload = this.buildPlatformPayload(user);
       return {
@@ -1082,7 +1161,7 @@ export class AuthService {
           supportUntil: rotated.supportUntil,
         });
         const permissions = write
-          ? elevatedSupportPermissions(await this.loadAllPermissions())
+          ? await this.loadAllPermissions()
           : readOnlyPermissions(await this.loadAllPermissions());
         if (!write && rotated.supportMode === 'write') {
           await this.prisma.authSession.update({

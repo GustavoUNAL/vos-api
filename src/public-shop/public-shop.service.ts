@@ -38,7 +38,19 @@ export class PublicShopService {
     private readonly usage: UsageService,
   ) {}
 
+  private publicShopEnabled(): boolean {
+    return (this.config.get<string>('PUBLIC_SHOP_ENABLED') ?? '')
+      .trim()
+      .toLowerCase() === 'true';
+  }
+
   private async resolveCompany(slug: string) {
+    if (!this.publicShopEnabled()) {
+      throw new NotFoundException('Tienda no encontrada');
+    }
+    if (slug.trim().toLowerCase() === 'mi-narino-bonito') {
+      throw new NotFoundException('Tienda no encontrada');
+    }
     const company = await this.prisma.company.findFirst({
       where: {
         shopSlug: { equals: slug, mode: 'insensitive' },
