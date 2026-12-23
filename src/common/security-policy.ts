@@ -71,6 +71,20 @@ export function isPublicCompanySignupEnabled(
   return true;
 }
 
+/**
+ * Un correo verificado por Google puede abrir su empresa.
+ * El alta con contraseña sigue el interruptor AUTH_PUBLIC_REGISTER.
+ * AUTH_GOOGLE_SIGNUP=false cierra también el alta con Google.
+ */
+export function isGoogleSignupEnabled(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const flag = (env.AUTH_GOOGLE_SIGNUP ?? '').trim().toLowerCase();
+  if (flag === 'false') return false;
+  if (flag === 'true') return true;
+  return true;
+}
+
 /** El límite de ritmo corre en producción y en staging. Se salta en local y en test. */
 export function skipRateLimit(env: NodeJS.ProcessEnv = process.env): boolean {
   if (env.NODE_ENV === 'test') return true;

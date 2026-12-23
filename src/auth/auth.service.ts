@@ -16,6 +16,7 @@ import { AuditService } from '../audit/audit.service';
 import { AuthSessionService } from './auth-session.service';
 import {
   elevatedSupportPermissions,
+  isGoogleSignupEnabled,
   isPublicCompanySignupEnabled,
   readOnlyPermissions,
   supportWriteStillValid,
@@ -603,7 +604,7 @@ export class AuthService {
       return { kind: 'session' as const, ...session };
     }
 
-    if (!isPublicCompanySignupEnabled() || opts?.allowSignup === false) {
+    if (!isGoogleSignupEnabled() || opts?.allowSignup === false) {
       throw new BadRequestException({
         code: 'GOOGLE_NO_ACCOUNT',
         message: 'No hay una cuenta VOS IA con este email. Solicitá acceso.',
@@ -682,9 +683,9 @@ export class AuthService {
         google: true,
       });
     }
-    if (!isPublicCompanySignupEnabled()) {
+    if (!isGoogleSignupEnabled()) {
       throw new ForbiddenException(
-        'El registro público está cerrado. Solicitá acceso y esperá la aprobación.',
+        'El registro con Google está cerrado. Solicitá acceso y esperá la aprobación.',
       );
     }
 
@@ -862,7 +863,7 @@ export class AuthService {
         idToken,
         undefined,
         preferredCompanyId,
-        { allowSignup: isPublicCompanySignupEnabled() && returnTo === 'login' },
+        { allowSignup: isGoogleSignupEnabled() && returnTo === 'login' },
       );
       if (result.kind === 'signup') {
         return { url: redirect({ signup: result.signupToken }) };

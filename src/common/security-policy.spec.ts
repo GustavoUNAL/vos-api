@@ -1,6 +1,7 @@
 import {
   assertOperationalPassword,
   elevatedSupportPermissions,
+  isGoogleSignupEnabled,
   isPublicCompanySignupEnabled,
   rateLimitPerMinute,
   readOnlyPermissions,
@@ -54,6 +55,17 @@ describe('política de seguridad', () => {
         AUTH_PUBLIC_REGISTER: 'false',
       }),
     ).toBe(false);
+  });
+
+  it('deja abierta el alta con Google aunque el registro con contraseña esté cerrado', () => {
+    expect(
+      isGoogleSignupEnabled({
+        NODE_ENV: 'production',
+        AUTH_PUBLIC_REGISTER: 'false',
+      }),
+    ).toBe(true);
+    expect(isGoogleSignupEnabled({ AUTH_GOOGLE_SIGNUP: 'false' })).toBe(false);
+    expect(isGoogleSignupEnabled({ AUTH_GOOGLE_SIGNUP: 'true' })).toBe(true);
   });
 
   it('aplica límite de ritmo en producción y staging, y lo salta en test', () => {
