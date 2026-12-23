@@ -14,6 +14,7 @@ import { CurrentUser } from '../auth/current-user.decorator';
 import type { JwtPayload } from '../auth/jwt.types';
 import { PlatformAdminGuard } from './platform-admin.guard';
 import { PlatformAdminService } from './platform-admin.service';
+import { assertCanAccessMainCompany } from '../common/main-privacy';
 import { SetCompanyPlanDto } from './dto/set-company-plan.dto';
 import { SetPlatformAdminDto } from './dto/set-platform-admin.dto';
 import { SetCompanyModuleDto } from './dto/set-company-module.dto';
@@ -31,13 +32,13 @@ export class PlatformAdminController {
   }
 
   @Get('companies')
-  companies() {
-    return this.platform.listCompanies();
+  companies(@CurrentUser() user: JwtPayload) {
+    return this.platform.listCompanies(user.email);
   }
 
   @Get('companies/:id')
-  async company(@Param('id') id: string) {
-    const detail = await this.platform.companyDetail(id);
+  async company(@Param('id') id: string, @CurrentUser() user: JwtPayload) {
+    const detail = await this.platform.companyDetail(id, user.email);
     if (!detail) throw new NotFoundException('Empresa no encontrada');
     return detail;
   }
@@ -84,6 +85,7 @@ export class PlatformAdminController {
     @Body() body: SetCompanyPlanDto,
     @CurrentUser() actor: JwtPayload,
   ) {
+    assertCanAccessMainCompany(id, actor.email);
     return this.platform.setCompanyPlan(id, body.plan, actor.sub);
   }
 
@@ -91,7 +93,9 @@ export class PlatformAdminController {
   setCompanyModule(
     @Param('id') id: string,
     @Body() body: SetCompanyModuleDto,
+    @CurrentUser() actor: JwtPayload,
   ) {
+    assertCanAccessMainCompany(id, actor.email);
     return this.platform.setCompanyModule(id, body.slug, body.enabled);
   }
 

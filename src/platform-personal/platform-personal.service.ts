@@ -8,12 +8,16 @@ import { PersonalMoneyKind, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import type { TenantContext } from '../tenant/tenant.types';
 import {
+  StartPersonalTimeDto,
   UpsertMoneyBudgetDto,
   UpsertPersonalCalendarDto,
   UpsertPersonalIdeaDto,
   UpsertPersonalMoneyDto,
+  UpsertPersonalRelationDto,
+  UpsertPersonalTimeDto,
   UpsertWellnessDto,
 } from './dto/personal.dto';
+import { isMainCompanyId } from '../common/main-privacy';
 
 function moneyRow(row: {
   id: string;
@@ -65,14 +69,75 @@ function calendarRow(row: {
   };
 }
 
+function relationRow(row: {
+  id: string;
+  name: string;
+  kind: string;
+  phone: string | null;
+  email: string | null;
+  lastContactOn: Date | null;
+  notes: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}) {
+  return {
+    id: row.id,
+    name: row.name,
+    kind: row.kind,
+    phone: row.phone,
+    email: row.email,
+    lastContactOn: row.lastContactOn
+      ? row.lastContactOn.toISOString().slice(0, 10)
+      : null,
+    notes: row.notes,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
+function timeRow(row: {
+  id: string;
+  label: string;
+  projectName: string | null;
+  note: string | null;
+  startedAt: Date;
+  endedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}) {
+  const ended = row.endedAt;
+  const durationSeconds = ended
+    ? Math.max(0, Math.round((ended.getTime() - row.startedAt.getTime()) / 1000))
+    : Math.max(0, Math.round((Date.now() - row.startedAt.getTime()) / 1000));
+  return {
+    id: row.id,
+    label: row.label,
+    projectName: row.projectName,
+    note: row.note,
+    startedAt: row.startedAt.toISOString(),
+    endedAt: ended ? ended.toISOString() : null,
+    running: !ended,
+    durationSeconds,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
 @Injectable()
 export class PlatformPersonalService {
   constructor(private readonly prisma: PrismaService) {}
+
+  private assertMain(tenant: TenantContext) {
+    if (!isMainCompanyId(tenant.companyId)) {
+      throw new ForbiddenException('Este espacio es solo de Main');
+    }
+  }
 
   async listMoney(
     tenant: TenantContext,
     opts: { from?: string; to?: string } = {},
   ) {
+    this.assertMain(tenant);
     const where: Prisma.PersonalMoneyEntryWhereInput = {
       companyId: tenant.companyId,
     };
@@ -117,6 +182,7 @@ export class PlatformPersonalService {
   }
 
   async createMoney(tenant: TenantContext, dto: UpsertPersonalMoneyDto) {
+    this.assertMain(tenant);
     const row = await this.prisma.personalMoneyEntry.create({
       data: {
         companyId: tenant.companyId,
@@ -137,6 +203,7 @@ export class PlatformPersonalService {
     id: string,
     dto: UpsertPersonalMoneyDto,
   ) {
+    this.assertMain(tenant);
     await this.findMoneyOwned(tenant, id);
     const row = await this.prisma.personalMoneyEntry.update({
       where: { id },
@@ -153,6 +220,7 @@ export class PlatformPersonalService {
   }
 
   async removeMoney(tenant: TenantContext, id: string) {
+    this.assertMain(tenant);
     await this.findMoneyOwned(tenant, id);
     await this.prisma.personalMoneyEntry.delete({ where: { id } });
     return { ok: true };
@@ -162,6 +230,7 @@ export class PlatformPersonalService {
     tenant: TenantContext,
     opts: { from?: string; to?: string } = {},
   ) {
+    this.assertMain(tenant);
     const where: Prisma.PersonalCalendarEventWhereInput = {
       companyId: tenant.companyId,
     };
@@ -180,6 +249,7 @@ export class PlatformPersonalService {
   }
 
   async createCalendar(tenant: TenantContext, dto: UpsertPersonalCalendarDto) {
+    this.assertMain(tenant);
     const { startsAt, endsAt } = this.parseRange(dto);
     const row = await this.prisma.personalCalendarEvent.create({
       data: {
@@ -201,6 +271,7 @@ export class PlatformPersonalService {
     id: string,
     dto: UpsertPersonalCalendarDto,
   ) {
+    this.assertMain(tenant);
     await this.findCalendarOwned(tenant, id);
     const { startsAt, endsAt } = this.parseRange(dto);
     const row = await this.prisma.personalCalendarEvent.update({
@@ -218,12 +289,14 @@ export class PlatformPersonalService {
   }
 
   async removeCalendar(tenant: TenantContext, id: string) {
+    this.assertMain(tenant);
     await this.findCalendarOwned(tenant, id);
     await this.prisma.personalCalendarEvent.delete({ where: { id } });
     return { ok: true };
   }
 
   async overview(tenant: TenantContext) {
+    this.assertMain(tenant);
     const today = new Date().toISOString().slice(0, 10);
     const [money, ideas, notes, wellness, tasks, events] = await Promise.all([
       this.listMoney(tenant),
@@ -258,6 +331,7 @@ export class PlatformPersonalService {
   }
 
   async listIdeas(tenant: TenantContext) {
+    this.assertMain(tenant);
     const rows = await this.prisma.personalIdea.findMany({
       where: { companyId: tenant.companyId },
       orderBy: [{ starred: 'desc' }, { updatedAt: 'desc' }],
@@ -280,6 +354,7 @@ export class PlatformPersonalService {
   }
 
   async createIdea(tenant: TenantContext, dto: UpsertPersonalIdeaDto) {
+    this.assertMain(tenant);
     const row = await this.prisma.personalIdea.create({
       data: {
         companyId: tenant.companyId,
@@ -309,6 +384,7 @@ export class PlatformPersonalService {
     id: string,
     dto: UpsertPersonalIdeaDto,
   ) {
+    this.assertMain(tenant);
     await this.findIdeaOwned(tenant, id);
     const row = await this.prisma.personalIdea.update({
       where: { id },
@@ -334,12 +410,14 @@ export class PlatformPersonalService {
   }
 
   async removeIdea(tenant: TenantContext, id: string) {
+    this.assertMain(tenant);
     await this.findIdeaOwned(tenant, id);
     await this.prisma.personalIdea.delete({ where: { id } });
     return { ok: true };
   }
 
   async listWellness(tenant: TenantContext) {
+    this.assertMain(tenant);
     const rows = await this.prisma.personalWellnessCheckIn.findMany({
       where: { companyId: tenant.companyId, authorId: tenant.userId },
       orderBy: { checkedOn: 'desc' },
@@ -360,6 +438,7 @@ export class PlatformPersonalService {
   }
 
   async upsertWellness(tenant: TenantContext, dto: UpsertWellnessDto) {
+    this.assertMain(tenant);
     const day = this.parseDay(
       dto.checkedOn?.slice(0, 10) || new Date().toISOString().slice(0, 10),
     );
@@ -405,6 +484,7 @@ export class PlatformPersonalService {
   }
 
   async listBudgets(tenant: TenantContext, month?: string) {
+    this.assertMain(tenant);
     const monthDate = this.parseMonth(month || new Date().toISOString().slice(0, 7));
     const rows = await this.prisma.personalMoneyBudget.findMany({
       where: { companyId: tenant.companyId, month: monthDate },
@@ -436,6 +516,7 @@ export class PlatformPersonalService {
   }
 
   async upsertBudget(tenant: TenantContext, dto: UpsertMoneyBudgetDto) {
+    this.assertMain(tenant);
     const month = this.parseMonth(dto.month);
     const row = await this.prisma.personalMoneyBudget.upsert({
       where: {
@@ -575,6 +656,166 @@ export class PlatformPersonalService {
     if (row.authorId !== tenant.userId && tenant.role !== 'platform-admin') {
       throw new ForbiddenException('Solo puede editar sus propias ideas');
     }
+    return row;
+  }
+
+  async listRelations(tenant: TenantContext) {
+    this.assertMain(tenant);
+    const rows = await this.prisma.personalRelation.findMany({
+      where: { companyId: tenant.companyId },
+      orderBy: [{ updatedAt: 'desc' }],
+      take: 300,
+    });
+    return { relations: rows.map(relationRow) };
+  }
+
+  async createRelation(tenant: TenantContext, dto: UpsertPersonalRelationDto) {
+    this.assertMain(tenant);
+    const row = await this.prisma.personalRelation.create({
+      data: {
+        companyId: tenant.companyId,
+        authorId: tenant.userId,
+        name: dto.name.trim(),
+        kind: (dto.kind ?? 'otro').trim() || 'otro',
+        phone: dto.phone?.trim() || null,
+        email: dto.email?.trim() || null,
+        lastContactOn: dto.lastContactOn ? this.parseDay(dto.lastContactOn) : null,
+        notes: dto.notes?.trim() || null,
+      },
+    });
+    return relationRow(row);
+  }
+
+  async updateRelation(
+    tenant: TenantContext,
+    id: string,
+    dto: UpsertPersonalRelationDto,
+  ) {
+    this.assertMain(tenant);
+    await this.findRelation(tenant, id);
+    const row = await this.prisma.personalRelation.update({
+      where: { id },
+      data: {
+        name: dto.name.trim(),
+        kind: (dto.kind ?? 'otro').trim() || 'otro',
+        phone: dto.phone?.trim() || null,
+        email: dto.email?.trim() || null,
+        lastContactOn: dto.lastContactOn ? this.parseDay(dto.lastContactOn) : null,
+        notes: dto.notes?.trim() || null,
+      },
+    });
+    return relationRow(row);
+  }
+
+  async removeRelation(tenant: TenantContext, id: string) {
+    this.assertMain(tenant);
+    await this.findRelation(tenant, id);
+    await this.prisma.personalRelation.delete({ where: { id } });
+    return { ok: true };
+  }
+
+  async listTime(tenant: TenantContext) {
+    this.assertMain(tenant);
+    const rows = await this.prisma.personalTimeEntry.findMany({
+      where: { companyId: tenant.companyId, authorId: tenant.userId },
+      orderBy: [{ startedAt: 'desc' }],
+      take: 200,
+    });
+    const entries = rows.map(timeRow);
+    const running = entries.find((e) => e.running) ?? null;
+    const today = new Date().toISOString().slice(0, 10);
+    const todaySeconds = entries
+      .filter((e) => e.startedAt.slice(0, 10) === today)
+      .reduce((sum, e) => sum + e.durationSeconds, 0);
+    return { entries, running, todaySeconds };
+  }
+
+  async startTime(tenant: TenantContext, dto: StartPersonalTimeDto) {
+    this.assertMain(tenant);
+    const open = await this.prisma.personalTimeEntry.findFirst({
+      where: {
+        companyId: tenant.companyId,
+        authorId: tenant.userId,
+        endedAt: null,
+      },
+    });
+    if (open) {
+      throw new BadRequestException('Ya hay un tiempo en curso. Detenelo primero.');
+    }
+    const row = await this.prisma.personalTimeEntry.create({
+      data: {
+        companyId: tenant.companyId,
+        authorId: tenant.userId,
+        label: dto.label.trim(),
+        projectName: dto.projectName?.trim() || null,
+        note: dto.note?.trim() || null,
+        startedAt: new Date(),
+      },
+    });
+    return timeRow(row);
+  }
+
+  async stopTime(tenant: TenantContext) {
+    this.assertMain(tenant);
+    const open = await this.prisma.personalTimeEntry.findFirst({
+      where: {
+        companyId: tenant.companyId,
+        authorId: tenant.userId,
+        endedAt: null,
+      },
+    });
+    if (!open) throw new NotFoundException('No hay un tiempo en curso');
+    const row = await this.prisma.personalTimeEntry.update({
+      where: { id: open.id },
+      data: { endedAt: new Date() },
+    });
+    return timeRow(row);
+  }
+
+  async createTime(tenant: TenantContext, dto: UpsertPersonalTimeDto) {
+    this.assertMain(tenant);
+    const { startedAt, endedAt } = this.parseTimeRange(dto.startedAt, dto.endedAt);
+    const row = await this.prisma.personalTimeEntry.create({
+      data: {
+        companyId: tenant.companyId,
+        authorId: tenant.userId,
+        label: dto.label.trim(),
+        projectName: dto.projectName?.trim() || null,
+        note: dto.note?.trim() || null,
+        startedAt,
+        endedAt,
+      },
+    });
+    return timeRow(row);
+  }
+
+  async removeTime(tenant: TenantContext, id: string) {
+    this.assertMain(tenant);
+    const row = await this.prisma.personalTimeEntry.findFirst({
+      where: { id, companyId: tenant.companyId, authorId: tenant.userId },
+    });
+    if (!row) throw new NotFoundException('Registro de tiempo no encontrado');
+    await this.prisma.personalTimeEntry.delete({ where: { id } });
+    return { ok: true };
+  }
+
+  private parseTimeRange(start: string, end: string) {
+    const startedAt = new Date(start);
+    const endedAt = new Date(end);
+    if (Number.isNaN(startedAt.getTime()) || Number.isNaN(endedAt.getTime())) {
+      throw new BadRequestException('Rango de tiempo inválido');
+    }
+    if (endedAt < startedAt) {
+      throw new BadRequestException('El fin debe ser posterior al inicio');
+    }
+    return { startedAt, endedAt };
+  }
+
+  private async findRelation(tenant: TenantContext, id: string) {
+    const row = await this.prisma.personalRelation.findFirst({
+      where: { id, companyId: tenant.companyId },
+    });
+    if (!row) throw new NotFoundException('Relación no encontrada');
     return row;
   }
 

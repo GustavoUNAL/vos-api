@@ -3,6 +3,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { slugifyCompanyLabel } from '../auth/company-slug';
 import { AuditService } from '../audit/audit.service';
 import { isUnlimitedPlan, UsageService } from '../billing/usage.service';
+import { canAccessMain, isMainCompanyId } from '../common/main-privacy';
 
 /** Los tres módulos que toda cuenta puede activar de entrada. */
 export const CORE_MODULE_SLUGS = ['sales', 'inventory', 'booking'] as const;
@@ -197,7 +198,7 @@ export class PlatformAdminService {
     };
   }
 
-  async listCompanies() {
+  async listCompanies(viewerEmail?: string | null) {
     const companies = await this.prisma.company.findMany({
       orderBy: { name: 'asc' },
       include: {
@@ -217,7 +218,9 @@ export class PlatformAdminService {
       },
     });
 
-    return companies.map((c) => ({
+    return companies
+      .filter((c) => !isMainCompanyId(c.id) || canAccessMain(viewerEmail))
+      .map((c) => ({
       id: c.id,
       name: c.name,
       slug: this.slugFromCompany(c.name, c.shopSlug),
@@ -237,7 +240,10 @@ export class PlatformAdminService {
     }));
   }
 
-  async companyDetail(companyId: string) {
+  async companyDetail(companyId: string, viewerEmail?: string | null) {
+    if (isMainCompanyId(companyId) && !canAccessMain(viewerEmail)) {
+      return null;
+    }
     const company = await this.prisma.company.findUnique({
       where: { id: companyId },
       include: {

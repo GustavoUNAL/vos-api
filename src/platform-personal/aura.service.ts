@@ -1,8 +1,9 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PersonalMoneyKind, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import type { TenantContext } from '../tenant/tenant.types';
+import { isMainCompanyId } from '../common/main-privacy';
 
 const SESSION_START = '__SESSION_START__';
 const ASSISTANT_NAME = 'Aura';
@@ -81,7 +82,14 @@ export class AuraService {
     private readonly config: ConfigService,
   ) {}
 
+  private assertMain(tenant: TenantContext) {
+    if (!isMainCompanyId(tenant.companyId)) {
+      throw new ForbiddenException('Este espacio es solo de Main');
+    }
+  }
+
   async history(tenant: TenantContext) {
+    this.assertMain(tenant);
     const rows = await this.prisma.personalAssistantMessage.findMany({
       where: { companyId: tenant.companyId, userId: tenant.userId },
       orderBy: { createdAt: 'asc' },
@@ -104,6 +112,7 @@ export class AuraService {
     userName?: string,
     mode: 'chat' | 'call' = 'chat',
   ) {
+    this.assertMain(tenant);
     const question = questionRaw.trim();
     const isCall = mode === 'call';
     if (!question) {
@@ -217,6 +226,7 @@ export class AuraService {
   }
 
   async clear(tenant: TenantContext) {
+    this.assertMain(tenant);
     await this.prisma.personalAssistantMessage.deleteMany({
       where: { companyId: tenant.companyId, userId: tenant.userId },
     });

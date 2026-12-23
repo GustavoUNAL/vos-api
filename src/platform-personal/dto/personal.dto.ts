@@ -137,6 +137,77 @@ export class UpsertMoneyBudgetDto {
   limitCOP!: number;
 }
 
+export class UpsertPersonalRelationDto {
+  @IsString()
+  @MinLength(1)
+  @MaxLength(160)
+  name!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  kind?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  phone?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(160)
+  email?: string;
+
+  @IsOptional()
+  @IsDateString()
+  lastContactOn?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(4000)
+  notes?: string;
+}
+
+export class StartPersonalTimeDto {
+  @IsString()
+  @MinLength(1)
+  @MaxLength(200)
+  label!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  projectName?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  note?: string;
+}
+
+export class UpsertPersonalTimeDto {
+  @IsString()
+  @MinLength(1)
+  @MaxLength(200)
+  label!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  projectName?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  note?: string;
+
+  @IsDateString()
+  startedAt!: string;
+
+  @IsDateString()
+  endedAt!: string;
+}
+
 export class AskAuraDto {
   @IsString()
   @MinLength(1)

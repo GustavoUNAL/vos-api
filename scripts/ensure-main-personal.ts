@@ -113,6 +113,15 @@ async function main() {
       data: { companyMemberId: membership.id, roleId: ownerRole.id },
     });
 
+    await prisma.companyMember.updateMany({
+      where: {
+        companyId: company.id,
+        userId: { not: user.id },
+        status: 'ACTIVE',
+      },
+      data: { status: 'SUSPENDED' },
+    });
+
     console.log('Main personal OK', {
       companyId: company.id,
       modules: PERSONAL_MODULES,

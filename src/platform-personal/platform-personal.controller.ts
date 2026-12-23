@@ -18,10 +18,13 @@ import { TenantGuard } from '../tenant/tenant.guard';
 import type { TenantContext } from '../tenant/tenant.types';
 import {
   AskAuraDto,
+  StartPersonalTimeDto,
   UpsertMoneyBudgetDto,
   UpsertPersonalCalendarDto,
   UpsertPersonalIdeaDto,
   UpsertPersonalMoneyDto,
+  UpsertPersonalRelationDto,
+  UpsertPersonalTimeDto,
   UpsertWellnessDto,
 } from './dto/personal.dto';
 import { PlatformPersonalService } from './platform-personal.service';
@@ -163,6 +166,67 @@ export class PlatformPersonalController {
     @Body() dto: UpsertWellnessDto,
   ) {
     return this.personal.upsertWellness(tenant, dto);
+  }
+
+  @Get('relations')
+  listRelations(@CurrentTenant() tenant: TenantContext) {
+    return this.personal.listRelations(tenant);
+  }
+
+  @Post('relations')
+  createRelation(
+    @CurrentTenant() tenant: TenantContext,
+    @Body() dto: UpsertPersonalRelationDto,
+  ) {
+    return this.personal.createRelation(tenant, dto);
+  }
+
+  @Patch('relations/:id')
+  updateRelation(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id') id: string,
+    @Body() dto: UpsertPersonalRelationDto,
+  ) {
+    return this.personal.updateRelation(tenant, id, dto);
+  }
+
+  @Delete('relations/:id')
+  removeRelation(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id') id: string,
+  ) {
+    return this.personal.removeRelation(tenant, id);
+  }
+
+  @Get('time')
+  listTime(@CurrentTenant() tenant: TenantContext) {
+    return this.personal.listTime(tenant);
+  }
+
+  @Post('time/start')
+  startTime(
+    @CurrentTenant() tenant: TenantContext,
+    @Body() dto: StartPersonalTimeDto,
+  ) {
+    return this.personal.startTime(tenant, dto);
+  }
+
+  @Post('time/stop')
+  stopTime(@CurrentTenant() tenant: TenantContext) {
+    return this.personal.stopTime(tenant);
+  }
+
+  @Post('time')
+  createTime(
+    @CurrentTenant() tenant: TenantContext,
+    @Body() dto: UpsertPersonalTimeDto,
+  ) {
+    return this.personal.createTime(tenant, dto);
+  }
+
+  @Delete('time/:id')
+  removeTime(@CurrentTenant() tenant: TenantContext, @Param('id') id: string) {
+    return this.personal.removeTime(tenant, id);
   }
 
   @Get('aura/history')

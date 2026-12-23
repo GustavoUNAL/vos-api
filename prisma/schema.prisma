@@ -200,6 +200,8 @@ model Company {
   personalWellnessCheckIns PersonalWellnessCheckIn[]
   personalAssistantMessages PersonalAssistantMessage[]
   personalMoneyBudgets  PersonalMoneyBudget[]
+  personalRelations     PersonalRelation[]
+  personalTimeEntries   PersonalTimeEntry[]
 
   @@index([status], map: "idx_companies_status")
   @@index([name], map: "idx_companies_name")
@@ -239,6 +241,8 @@ model User {
   personalWellnessCheckIns PersonalWellnessCheckIn[]
   personalAssistantMessages PersonalAssistantMessage[]
   personalMoneyBudgets   PersonalMoneyBudget[]
+  personalRelations      PersonalRelation[]
+  personalTimeEntries    PersonalTimeEntry[]
 
   @@index([active], map: "idx_users_active")
   @@map("users")
@@ -416,6 +420,48 @@ model PersonalMoneyBudget {
 
   @@unique([companyId, category, month], map: "personal_money_budgets_company_cat_month_key")
   @@map("personal_money_budgets")
+}
+
+/// Personas de la vida privada (familia, pareja, amistad, trabajo).
+model PersonalRelation {
+  id            String    @id @default(cuid())
+  companyId     String    @map("company_id")
+  authorId      String    @map("author_id")
+  name          String
+  kind          String    @default("otro")
+  phone         String?
+  email         String?
+  lastContactOn DateTime? @map("last_contact_on") @db.Date
+  notes         String?
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  author  User    @relation(fields: [authorId], references: [id], onDelete: Restrict)
+
+  @@index([companyId, updatedAt], map: "idx_personal_relations_company_updated")
+  @@map("personal_relations")
+}
+
+/// Tracking de tiempo personal. Un temporizador abierto por autor.
+model PersonalTimeEntry {
+  id          String    @id @default(cuid())
+  companyId   String    @map("company_id")
+  authorId    String    @map("author_id")
+  label       String
+  projectName String?   @map("project_name")
+  note        String?
+  startedAt   DateTime  @map("started_at") @db.Timestamptz(6)
+  endedAt     DateTime? @map("ended_at") @db.Timestamptz(6)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  author  User    @relation(fields: [authorId], references: [id], onDelete: Restrict)
+
+  @@index([companyId, startedAt], map: "idx_personal_time_company_start")
+  @@index([companyId, authorId, endedAt], map: "idx_personal_time_open")
+  @@map("personal_time_entries")
 }
 
 /// Membership: user ↔ company (many-to-many).

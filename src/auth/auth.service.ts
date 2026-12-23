@@ -36,6 +36,11 @@ import {
   type GoogleSignupTicket,
 } from './google-oauth';
 import {
+  assertCanAccessMainCompany,
+  canAccessMain,
+  isMainCompanyId,
+} from '../common/main-privacy';
+import {
   BUSINESS_TYPE_MODULES,
   isBusinessTypeId,
   type BusinessTypeId,
@@ -205,14 +210,18 @@ export class AuthService {
   private async sessionCompanies(
     memberships: Awaited<ReturnType<typeof this.loadMemberships>>,
     extraCompanyId?: string | null,
+    viewerEmail?: string | null,
   ): Promise<CompanySummary[]> {
     const companies = memberships
       .filter((m) => m.company.status === 'ACTIVE')
-      .map((m) => this.membershipToSummary(m));
+      .map((m) => this.membershipToSummary(m))
+      .filter((c) => !isMainCompanyId(c.id) || canAccessMain(viewerEmail));
     const extraId = extraCompanyId?.trim();
     if (extraId && !companies.some((c) => c.id === extraId)) {
-      const extra = await this.loadActiveCompanySummary(extraId);
-      if (extra) companies.unshift(extra);
+      if (!isMainCompanyId(extraId) || canAccessMain(viewerEmail)) {
+        const extra = await this.loadActiveCompanySummary(extraId);
+        if (extra) companies.unshift(extra);
+      }
     }
     return companies;
   }
@@ -300,7 +309,8 @@ export class AuthService {
     const signed = await this.signSession(user.id, payload, replaceSid);
     const companies = allMemberships
       .filter((m) => m.company.status === 'ACTIVE')
-      .map((m) => this.membershipToSummary(m));
+      .map((m) => this.membershipToSummary(m))
+      .filter((c) => !isMainCompanyId(c.id) || canAccessMain(user.email));
     return {
       accessToken: signed.accessToken,
       refreshToken: signed.refreshToken,
@@ -319,7 +329,8 @@ export class AuthService {
     const signed = await this.signSession(user.id, payload, replaceSid);
     const companies = allMemberships
       .filter((m) => m.company.status === 'ACTIVE')
-      .map((m) => this.membershipToSummary(m));
+      .map((m) => this.membershipToSummary(m))
+      .filter((c) => !isMainCompanyId(c.id) || canAccessMain(user.email));
     return {
       accessToken: signed.accessToken,
       refreshToken: signed.refreshToken,
@@ -341,6 +352,7 @@ export class AuthService {
     if (!company) {
       throw new BadRequestException('Empresa no encontrada o inactiva');
     }
+    assertCanAccessMainCompany(company.id, user.email);
     const permissions = await this.loadAllPermissions();
     const payload = {
       ...this.buildPlatformCompanyPayload(user, company, permissions),
@@ -348,7 +360,11 @@ export class AuthService {
       supportUntil: this.operatorSupportUntil(),
     };
     const signed = await this.signSession(user.id, payload);
-    const companies = await this.sessionCompanies(allMemberships, company.id);
+    const companies = await this.sessionCompanies(
+      allMemberships,
+      company.id,
+      user.email,
+    );
     return {
       accessToken: signed.accessToken,
       refreshToken: signed.refreshToken,
@@ -888,6 +904,9 @@ export class AuthService {
   }
 
   async me(jwt: JwtPayload): Promise<AuthUserResponse> {
+    if (jwt.companyId) {
+      assertCanAccessMainCompany(jwt.companyId, jwt.email);
+    }
     const dbUser = await this.prisma.user.findUnique({
       where: { id: jwt.sub },
       select: { id: true, email: true, isPlatformAdmin: true },
@@ -900,6 +919,7 @@ export class AuthService {
     const companies = await this.sessionCompanies(
       memberships,
       isPlatformAdmin && !jwt.platformView ? jwt.companyId : null,
+      jwt.email,
     );
 
     if (isPlatformAdmin && jwt.platformView) {
@@ -1039,6 +1059,7 @@ export class AuthService {
         'Sin acceso de propietario a esa empresa',
       );
     }
+    assertCanAccessMainCompany(target.company.id, user.email);
 
     return this.issueSession(user, target, membership, replaceSid);
   }
@@ -1060,6 +1081,7 @@ export class AuthService {
       userId,
       newValues: { reason: clean, mode: 'write' },
     });
+    assertCanAccessMainCompany(companyId, user.email);
     const session = await this.issuePlatformCompanySession(
       user,
       companyId,
@@ -1112,7 +1134,11 @@ export class AuthService {
       newValues: { reason: clean, minutes: span, excludes: ['*.delete', 'dental.write'] },
     });
     const memberships = await this.loadMemberships(jwt.sub);
-    const companies = await this.sessionCompanies(memberships, company.id);
+    const companies = await this.sessionCompanies(
+      memberships,
+      company.id,
+      jwt.email,
+    );
     return {
       accessToken: signed.accessToken,
       refreshToken: signed.refreshToken,
@@ -1136,9 +1162,13 @@ export class AuthService {
     });
     if (!user?.active) throw new UnauthorizedException('Sesión inválida');
     const memberships = await this.loadMemberships(user.id);
+    if (rotated.companyId) {
+      assertCanAccessMainCompany(rotated.companyId, user.email);
+    }
     const companies = await this.sessionCompanies(
       memberships,
       user.isPlatformAdmin && !rotated.platformView ? rotated.companyId : null,
+      user.email,
     );
     if (rotated.platformView || (user.isPlatformAdmin && !rotated.companyId)) {
       const payload = this.buildPlatformPayload(user);

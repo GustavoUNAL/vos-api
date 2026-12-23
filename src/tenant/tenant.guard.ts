@@ -13,6 +13,7 @@ import {
   supportWriteStillValid,
 } from '../common/security-policy';
 import type { TenantContext } from './tenant.types';
+import { assertCanAccessMainCompany } from '../common/main-privacy';
 
 @Injectable()
 export class TenantGuard implements CanActivate {
@@ -43,6 +44,7 @@ export class TenantGuard implements CanActivate {
       );
     }
     const companyId = resolved.companyId;
+    assertCanAccessMainCompany(companyId, jwtUser.email);
 
     const membership = await this.prisma.companyMember.findFirst({
       where: {
