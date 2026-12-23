@@ -155,16 +155,34 @@ NODE_ENV=production npm run build
 # Neon pooler no soporta bien advisory locks de Prisma. Migrar por host directo y sin lock.
 # DATABASE_URL del .env (pooler) se deja intacto para el runtime de PM2.
 # No usar `source .env`: bash interpreta valores con espacios (p. ej. nombres).
+# No capturar stdout de dotenv: v17 imprime "◇ injecting env ..." y Prisma rechaza esa URL.
 MIGRATE_URL="$(
-  node -e '
-    require("dotenv").config({ path: process.argv[1] });
-    const raw = String(process.env.DIRECT_DATABASE_URL || process.env.DATABASE_URL || "").trim();
-    if (!raw) {
-      console.error("Falta DATABASE_URL en vos-api/.env");
-      process.exit(2);
-    }
-    process.stdout.write(raw.includes("-pooler.") ? raw.replace("-pooler.", ".") : raw);
-  ' "$API_DIR/.env"
+  python3 - "$API_DIR/.env" <<'PY'
+import re
+import sys
+from pathlib import Path
+from urllib.parse import urlparse
+
+src = Path(sys.argv[1]).read_text()
+
+def get(key: str) -> str:
+    m = re.search(rf"^{re.escape(key)}=(.*)$", src, re.M)
+    if not m:
+        return ""
+    return m.group(1).strip().strip("'").strip('"')
+
+raw = get("DIRECT_DATABASE_URL") or get("DATABASE_URL")
+if not raw:
+    sys.stderr.write("Falta DATABASE_URL en vos-api/.env\n")
+    sys.exit(2)
+if "-pooler." in raw:
+    raw = raw.replace("-pooler.", ".", 1)
+parsed = urlparse(raw)
+if parsed.scheme not in {"postgres", "postgresql"} or not parsed.hostname:
+    sys.stderr.write("DATABASE_URL no es una URL de PostgreSQL válida.\n")
+    sys.exit(2)
+sys.stdout.write(raw)
+PY
 )"
 log "Prisma migrate deploy (direct URL, advisory lock off)"
 DATABASE_URL="$MIGRATE_URL" PRISMA_SCHEMA_DISABLE_ADVISORY_LOCK=1 \
