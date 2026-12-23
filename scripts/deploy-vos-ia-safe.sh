@@ -154,16 +154,21 @@ npx prisma generate
 NODE_ENV=production npm run build
 # Neon pooler no soporta bien advisory locks de Prisma. Migrar por host directo y sin lock.
 # DATABASE_URL del .env (pooler) se deja intacto para el runtime de PM2.
-(
-  set -a
-  # shellcheck disable=SC1091
-  source "$API_DIR/.env"
-  set +a
-  MIGRATE_URL="${DIRECT_DATABASE_URL:-${DATABASE_URL/-pooler./.}}"
-  log "Prisma migrate deploy (direct URL, advisory lock off)"
-  DATABASE_URL="$MIGRATE_URL" PRISMA_SCHEMA_DISABLE_ADVISORY_LOCK=1 \
-    NODE_ENV=production npx prisma migrate deploy
-)
+# No usar `source .env`: bash interpreta valores con espacios (p. ej. nombres).
+MIGRATE_URL="$(
+  node -e '
+    require("dotenv").config({ path: process.argv[1] });
+    const raw = String(process.env.DIRECT_DATABASE_URL || process.env.DATABASE_URL || "").trim();
+    if (!raw) {
+      console.error("Falta DATABASE_URL en vos-api/.env");
+      process.exit(2);
+    }
+    process.stdout.write(raw.includes("-pooler.") ? raw.replace("-pooler.", ".") : raw);
+  ' "$API_DIR/.env"
+)"
+log "Prisma migrate deploy (direct URL, advisory lock off)"
+DATABASE_URL="$MIGRATE_URL" PRISMA_SCHEMA_DISABLE_ADVISORY_LOCK=1 \
+  NODE_ENV=production npx prisma migrate deploy
 
 log "Front: install + build"
 cd "$FRONT_DIR"
