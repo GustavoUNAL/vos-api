@@ -1,4 +1,10 @@
-import { Controller, Get, Query, UseGuards } from '@nestjs/common';
+import {
+  Controller,
+  ForbiddenException,
+  Get,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { TenantGuard } from '../tenant/tenant.guard';
 import { PermissionsGuard } from '../tenant/permissions.guard';
@@ -6,12 +12,28 @@ import { RequirePermissions } from '../tenant/permissions.decorator';
 import { CurrentTenant } from '../tenant/tenant.decorator';
 import type { TenantContext } from '../tenant/tenant.types';
 import type { AnalyticsGranularity } from './analytics-period';
+import { canAccessFinancialPlan } from './break-even.math';
+import { BreakEvenService } from './break-even.service';
 import { PlatformAnalyticsService } from './platform-analytics.service';
 
 @UseGuards(JwtAuthGuard, TenantGuard, PermissionsGuard)
 @Controller('analytics')
 export class PlatformAnalyticsController {
-  constructor(private readonly analyticsService: PlatformAnalyticsService) {}
+  constructor(
+    private readonly analyticsService: PlatformAnalyticsService,
+    private readonly breakEvenService: BreakEvenService,
+  ) {}
+
+  @Get('break-even')
+  @RequirePermissions('finance.view')
+  breakEven(@CurrentTenant() tenant: TenantContext) {
+    if (!canAccessFinancialPlan(tenant.role)) {
+      throw new ForbiddenException(
+        'El plan financiero es solo para dueños y administración',
+      );
+    }
+    return this.breakEvenService.getPlan(tenant);
+  }
 
   @Get('financial')
   @RequirePermissions('finance.view')
