@@ -60,6 +60,7 @@ export class PlatformInventoryController {
     @Query('behavior') behaviorRaw?: string,
     @Query('belowMinimum') belowMinimumRaw?: string,
     @Query('includeStats') includeStatsRaw?: string,
+    @Query('expiry') expiryRaw?: string,
   ) {
     const belowMinimum = ['1', 'true', 'yes'].includes(
       belowMinimumRaw?.trim().toLowerCase() ?? '',
@@ -84,6 +85,8 @@ export class PlatformInventoryController {
           : undefined,
       belowMinimum,
       includeStats,
+      expiry:
+        expiryRaw === 'expired' || expiryRaw === 'soon' ? expiryRaw : undefined,
     });
   }
 

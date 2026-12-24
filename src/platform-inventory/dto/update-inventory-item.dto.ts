@@ -38,10 +38,26 @@ export class UpdateInventoryItemDto {
   @IsOptional()
   lot?: string | null;
 
+  @IsString()
+  @IsOptional()
+  supplier?: string | null;
+
   @IsNumber()
   @IsOptional()
   @Min(0)
   minStock?: number | null;
+
+  @IsString()
+  @IsOptional()
+  expiresAt?: string | null;
+
+  @IsString()
+  @IsOptional()
+  traceModifiedAt?: string | null;
+
+  @IsString()
+  @IsOptional()
+  consumedAt?: string | null;
 
   @IsEnum(InventoryBehavior)
   @IsOptional()

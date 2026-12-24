@@ -14,6 +14,12 @@ import { CreateInventoryItemDto } from './dto/create-inventory-item.dto';
 import { UpdateInventoryItemDto } from './dto/update-inventory-item.dto';
 import { InventoryQuantityNoteDto } from './dto/inventory-quantity-note.dto';
 import { mapInventoryItem } from './platform-inventory.mapper';
+import {
+  addDaysKey,
+  bogotaTodayKey,
+  formatExpiryDate,
+  parseExpiryDate,
+} from '../common/inventory-expiry';
 
 type ListOpts = {
   page: number;
@@ -26,6 +32,7 @@ type ListOpts = {
   includeStats?: boolean;
   activeOnly?: boolean;
   behavior?: 'CONSUMABLE' | 'CAPITAL_ASSET';
+  expiry?: 'expired' | 'soon';
 };
 
 const itemInclude = {
@@ -97,6 +104,17 @@ export class PlatformInventoryService {
       });
     }
 
+    if (opts.expiry === 'expired' || opts.expiry === 'soon') {
+      const today = bogotaTodayKey();
+      const soonLimit = addDaysKey(today, 7);
+      rows = rows.filter((row) => {
+        const day = formatExpiryDate(row.expiresAt);
+        if (!day) return false;
+        if (opts.expiry === 'expired') return day < today;
+        return day >= today && day <= soonLimit;
+      });
+    }
+
     const total = rows.length;
     const pageRows = rows.slice(skip, skip + limit);
     const movements = opts.includeStats
@@ -133,17 +151,19 @@ export class PlatformInventoryService {
 
     const inventorySlugs = new Set([
       'insumos',
-      'licores',
       'comestibles',
       'bebidas',
       'insumos-para-cocteles',
+      'inventory-licores',
+      'inventory-varios',
     ]);
 
     const filtered = rows.filter(
       (r) =>
+        r.name.startsWith('INVENTORY::') ||
         inventorySlugs.has(r.slug) ||
-        r.slug.includes('insumo') ||
-        r.slug.includes('invent'),
+        r.slug.startsWith('inventory-') ||
+        r.slug.includes('insumo'),
     );
 
     const list = filtered.length > 0 ? filtered : rows;
@@ -183,6 +203,13 @@ export class PlatformInventoryService {
       await this.ensureCategory(tenant, dto.categoryId);
     }
 
+    let expiresAt: Date | null = null;
+    try {
+      expiresAt = parseExpiryDate(dto.expiresAt) ?? null;
+    } catch {
+      throw new BadRequestException('Fecha de vencimiento inválida.');
+    }
+
     const row = await this.prisma.inventoryItem.create({
       data: {
         companyId: tenant.companyId,
@@ -194,6 +221,7 @@ export class PlatformInventoryService {
         minStock:
           dto.minStock != null ? new Prisma.Decimal(dto.minStock) : null,
         lotLabel: dto.lot?.trim() || null,
+        expiresAt,
         behavior: dto.behavior ?? 'CONSUMABLE',
         active: true,
       },
@@ -239,6 +267,13 @@ export class PlatformInventoryService {
     }
     if (dto.lot !== undefined) {
       data.lotLabel = dto.lot?.trim() || null;
+    }
+    if (dto.expiresAt !== undefined) {
+      try {
+        data.expiresAt = parseExpiryDate(dto.expiresAt) ?? null;
+      } catch {
+        throw new BadRequestException('Fecha de vencimiento inválida.');
+      }
     }
     if (dto.behavior !== undefined) data.behavior = dto.behavior;
     if (dto.active !== undefined) data.active = dto.active;

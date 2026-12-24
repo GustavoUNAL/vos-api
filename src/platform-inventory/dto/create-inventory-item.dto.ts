@@ -33,10 +33,18 @@ export class CreateInventoryItemDto {
   @IsOptional()
   lot?: string;
 
+  @IsString()
+  @IsOptional()
+  supplier?: string;
+
   @IsNumber()
   @IsOptional()
   @Min(0)
   minStock?: number;
+
+  @IsString()
+  @IsOptional()
+  expiresAt?: string | null;
 
   @IsEnum(InventoryBehavior)
   @IsOptional()

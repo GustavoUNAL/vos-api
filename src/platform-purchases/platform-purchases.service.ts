@@ -23,6 +23,7 @@ import {
   ReplacePurchaseLotLinesDto,
   UpdatePurchaseLotDto,
 } from './dto/purchase-lot.dto';
+import { parseExpiryDate } from '../common/inventory-expiry';
 
 type ListParams = {
   page: number;
@@ -128,6 +129,9 @@ export class PlatformPurchasesService {
       lineTotalCOP: ln.lineTotalCOP.toString(),
       linePurchaseTotalCOP: ln.lineTotalCOP.toString(),
       lineComment: ln.lineComment,
+      expiresAt: ln.expiresAt
+        ? ln.expiresAt.toISOString().slice(0, 10)
+        : null,
       sortOrder: ln.sortOrder,
     }));
 
@@ -334,6 +338,12 @@ export class PlatformPurchasesService {
     for (const [idx, line] of lines.entries()) {
       const total = lineTotalCOP(line);
       sum += total;
+      let lineExpiresAt: Date | null = null;
+      try {
+        lineExpiresAt = parseExpiryDate(line.expiresAt) ?? null;
+      } catch {
+        throw new BadRequestException('Fecha de vencimiento inválida.');
+      }
 
       let inventoryItemId = line.inventoryItemId?.trim() || null;
       if (inventoryItemId) {
@@ -371,6 +381,7 @@ export class PlatformPurchasesService {
             quantity: mode === 'apply' ? new Prisma.Decimal(0) : purchasedQty,
             lotLabel: lotCode,
             purchaseLotId: lotId,
+            expiresAt: lineExpiresAt,
             active: true,
           },
         });
@@ -405,6 +416,7 @@ export class PlatformPurchasesService {
           purchaseUnitCostCOP: new Prisma.Decimal(line.purchaseUnitCostCOP),
           lineTotalCOP: new Prisma.Decimal(total),
           lineComment: line.lineComment?.trim() || null,
+          expiresAt: lineExpiresAt,
           sortOrder: line.sortOrder ?? idx,
         },
       });
@@ -413,7 +425,11 @@ export class PlatformPurchasesService {
         if (mode === 'label-only') {
           await tx.inventoryItem.update({
             where: { id: inventoryItemId },
-            data: { purchaseLotId: lotId, lotLabel: lotCode },
+            data: {
+              purchaseLotId: lotId,
+              lotLabel: lotCode,
+              ...(lineExpiresAt ? { expiresAt: lineExpiresAt } : {}),
+            },
           });
         } else {
           const current = await tx.inventoryItem.findFirst({
@@ -447,6 +463,12 @@ export class PlatformPurchasesService {
             await tx.inventoryItem.update({
               where: { id: inventoryItemId },
               data: { purchaseLotId: lotId, lotLabel: lotCode },
+            });
+          }
+          if (lineExpiresAt) {
+            await tx.inventoryItem.update({
+              where: { id: inventoryItemId },
+              data: { expiresAt: lineExpiresAt },
             });
           }
         }

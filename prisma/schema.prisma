@@ -664,6 +664,7 @@ model InventoryItem {
   quantity   Decimal           @default(0) @db.Decimal(14, 4)
   minStock   Decimal?          @map("min_stock") @db.Decimal(14, 4)
   lotLabel   String?           @map("lot_label")
+  expiresAt  DateTime?         @map("expires_at") @db.Date
   behavior   InventoryBehavior @default(CONSUMABLE)
   active     Boolean           @default(true)
   createdAt  DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
@@ -678,6 +679,7 @@ model InventoryItem {
   @@index([companyId], map: "idx_inventory_items_company_id")
   @@index([categoryId], map: "idx_inventory_items_category_id")
   @@index([companyId, active], map: "idx_inventory_items_company_active")
+  @@index([companyId, expiresAt], map: "idx_inventory_items_company_expires")
   @@map("inventory_items")
 }
 
@@ -926,6 +928,7 @@ model PurchaseLotLine {
   purchaseUnitCostCOP Decimal          @map("purchase_unit_cost_cop") @db.Decimal(14, 2)
   lineTotalCOP        Decimal          @map("line_total_cop") @db.Decimal(14, 2)
   lineComment         String?          @map("line_comment")
+  expiresAt           DateTime?        @map("expires_at") @db.Date
   sortOrder           Int              @default(0) @map("sort_order")
   createdAt           DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt           DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)

@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { formatExpiryDate } from '../common/inventory-expiry';
 
 type InventoryRow = Prisma.InventoryItemGetPayload<{
   include: { category: true; purchaseLot: true };
@@ -28,6 +29,7 @@ export function mapInventoryItem(
     unitCost: row.unitCost.toString(),
     lot: row.lotLabel,
     minStock: row.minStock?.toString() ?? null,
+    expiresAt: formatExpiryDate(row.expiresAt),
     behavior: row.behavior,
     active: row.active,
     category: row.category

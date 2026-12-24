@@ -48,6 +48,10 @@ export class PurchaseLotLineInputDto {
   @IsString()
   @MaxLength(4000)
   lineComment?: string | null;
+
+  @IsOptional()
+  @IsString()
+  expiresAt?: string | null;
 }
 
 export class CreatePurchaseLotDto {
