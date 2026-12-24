@@ -61,6 +61,7 @@ export class PlatformInventoryController {
     @Query('belowMinimum') belowMinimumRaw?: string,
     @Query('includeStats') includeStatsRaw?: string,
     @Query('expiry') expiryRaw?: string,
+    @Query('view') viewRaw?: string,
   ) {
     const belowMinimum = ['1', 'true', 'yes'].includes(
       belowMinimumRaw?.trim().toLowerCase() ?? '',
@@ -87,7 +88,19 @@ export class PlatformInventoryController {
       includeStats,
       expiry:
         expiryRaw === 'expired' || expiryRaw === 'soon' ? expiryRaw : undefined,
+      view: viewRaw === 'stock' ? 'stock' : undefined,
     });
+  }
+
+  @Get(':id/report')
+  @RequirePermissions('inventory.view')
+  findReport(
+    @CurrentTenant() tenant: TenantContext,
+    @Param('id') id: string,
+    @Query('days') daysRaw?: string,
+  ) {
+    const days = daysRaw != null && daysRaw.trim() !== '' ? Number(daysRaw) : 14;
+    return this.platformInventoryService.findReport(tenant, id, days);
   }
 
   @Get(':id')

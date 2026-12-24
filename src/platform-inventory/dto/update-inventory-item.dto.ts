@@ -1,11 +1,13 @@
 import {
   IsBoolean,
   IsEnum,
+  IsInt,
   IsNotEmpty,
   IsNumber,
   IsOptional,
   IsString,
   Min,
+  ValidateIf,
 } from 'class-validator';
 import { InventoryBehavior } from '@prisma/client';
 
@@ -23,6 +25,10 @@ export class UpdateInventoryItemDto {
   @IsOptional()
   @Min(0)
   quantity?: number;
+
+  @IsBoolean()
+  @IsOptional()
+  asBottles?: boolean;
 
   @IsString()
   @IsOptional()
@@ -50,6 +56,16 @@ export class UpdateInventoryItemDto {
   @IsString()
   @IsOptional()
   expiresAt?: string | null;
+
+  @ValidateIf((_, value) => value != null)
+  @IsInt()
+  @Min(1)
+  shelfLifeDays?: number | null;
+
+  @IsNumber()
+  @IsOptional()
+  @Min(1)
+  bottleMl?: number | null;
 
   @IsString()
   @IsOptional()

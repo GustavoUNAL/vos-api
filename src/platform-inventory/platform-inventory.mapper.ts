@@ -1,5 +1,9 @@
 import { Prisma } from '@prisma/client';
 import { formatExpiryDate } from '../common/inventory-expiry';
+import {
+  liquorFamilyForName,
+  quantityToBottles,
+} from '../common/liquor-stock';
 
 type InventoryRow = Prisma.InventoryItemGetPayload<{
   include: { category: true; purchaseLot: true };
@@ -20,6 +24,9 @@ export function mapInventoryItem(
 ) {
   const qty = Number(row.quantity);
   const min = row.minStock != null ? Number(row.minStock) : null;
+  const family = liquorFamilyForName(row.name);
+  const bottleMl = row.bottleMl ?? family?.bottleMl ?? null;
+  const bottleCount = quantityToBottles(qty, row.unit, bottleMl);
   const base = {
     id: row.id,
     name: row.name,
@@ -30,6 +37,10 @@ export function mapInventoryItem(
     lot: row.lotLabel,
     minStock: row.minStock?.toString() ?? null,
     expiresAt: formatExpiryDate(row.expiresAt),
+    shelfLifeDays: row.shelfLifeDays ?? null,
+    bottleMl,
+    bottleCount,
+    liquorFamily: family?.key ?? null,
     behavior: row.behavior,
     active: row.active,
     category: row.category

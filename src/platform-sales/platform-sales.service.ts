@@ -9,6 +9,7 @@ import {
   applySaleRecipeStock,
   reverseStockMoves,
 } from '../common/stock-ledger';
+import { reconcileLiquorAfterSale } from '../common/liquor-stock';
 import type { TenantContext } from '../tenant/tenant.types';
 import {
   CreateSaleDto,
@@ -409,6 +410,7 @@ export class PlatformSalesService {
           quantity: new Prisma.Decimal(line.quantity),
         })),
       });
+      await reconcileLiquorAfterSale(tx, tenant.companyId, row.id);
 
       return tx.sale.findUniqueOrThrow({
         where: { id: row.id },
@@ -548,6 +550,7 @@ export class PlatformSalesService {
           quantity: new Prisma.Decimal(line.quantity),
         })),
       });
+      await reconcileLiquorAfterSale(tx, tenant.companyId, id);
     });
 
     return this.findOne(tenant, id);

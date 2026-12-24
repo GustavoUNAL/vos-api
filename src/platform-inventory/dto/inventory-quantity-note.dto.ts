@@ -1,4 +1,11 @@
-import { IsNumber, IsOptional, IsString, MaxLength, Min } from 'class-validator';
+import {
+  IsBoolean,
+  IsNumber,
+  IsOptional,
+  IsString,
+  MaxLength,
+  Min,
+} from 'class-validator';
 
 export class InventoryQuantityNoteDto {
   @IsNumber()
@@ -9,4 +16,8 @@ export class InventoryQuantityNoteDto {
   @IsString()
   @MaxLength(300)
   note?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  asBottles?: boolean;
 }

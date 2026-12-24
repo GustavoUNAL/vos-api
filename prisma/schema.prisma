@@ -665,6 +665,8 @@ model InventoryItem {
   minStock   Decimal?          @map("min_stock") @db.Decimal(14, 4)
   lotLabel   String?           @map("lot_label")
   expiresAt  DateTime?         @map("expires_at") @db.Date
+  shelfLifeDays Int?           @map("shelf_life_days")
+  bottleMl   Int?              @map("bottle_ml")
   behavior   InventoryBehavior @default(CONSUMABLE)
   active     Boolean           @default(true)
   createdAt  DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)

@@ -17,14 +17,51 @@ function normalize(text: string): string {
     .trim();
 }
 
+type CachedAssistantContext = {
+  at: number;
+  structured: Record<string, unknown>;
+  narrative: string;
+};
+
 @Injectable()
 export class BusinessAssistantService {
   private readonly logger = new Logger(BusinessAssistantService.name);
+  private readonly contextCache = new Map<string, CachedAssistantContext>();
 
   constructor(
     private readonly config: ConfigService,
     private readonly insights: BusinessInsightsService,
   ) {}
+
+  private async loadStructured(
+    companyId?: string,
+  ): Promise<Record<string, unknown>> {
+    const key = companyId?.trim() || 'default';
+    const hit = this.contextCache.get(key);
+    if (hit && Date.now() - hit.at < 20_000) return hit.structured;
+    const structured = await this.insights.buildStructuredContext(companyId);
+    this.contextCache.set(key, {
+      at: Date.now(),
+      structured,
+      narrative: '',
+    });
+    return structured;
+  }
+
+  private async loadContext(companyId?: string): Promise<CachedAssistantContext> {
+    const key = companyId?.trim() || 'default';
+    const hit = this.contextCache.get(key);
+    if (hit && Date.now() - hit.at < 20_000 && hit.narrative) return hit;
+    const [structured, narrative] = await Promise.all([
+      hit && Date.now() - hit.at < 20_000
+        ? Promise.resolve(hit.structured)
+        : this.insights.buildStructuredContext(companyId),
+      this.insights.buildContextBundle(companyId),
+    ]);
+    const next = { at: Date.now(), structured, narrative };
+    this.contextCache.set(key, next);
+    return next;
+  }
 
   async answer(
     question: string,
@@ -43,20 +80,11 @@ export class BusinessAssistantService {
       );
     }
 
-    const explicit = this.isExplicitDataQuery(normalize(text));
-
-    if (explicit) {
-      const direct = await this.tryDirectAnswer(text, companyId);
-      if (direct) return this.formatAnswer(direct);
-    }
+    const direct = await this.tryDirectAnswer(text, companyId);
+    if (direct) return this.formatAnswer(direct);
 
     const ai = await this.askOpenAi(text, companyId, history, userName);
     if (ai) return this.formatAnswer(ai);
-
-    if (!explicit) {
-      const direct = await this.tryDirectAnswer(text, companyId);
-      if (direct) return this.formatAnswer(direct);
-    }
 
     return this.formatAnswer(
       [
@@ -147,6 +175,8 @@ export class BusinessAssistantService {
     ) {
       return this.insights.purchaseRecommendations(companyId);
     }
+    const itemHit = await this.insights.inventoryItemLookup(companyId, text);
+    if (itemHit) return itemHit;
     if (
       /inventario|stock|existencias|cuanto tengo/.test(n) &&
       !/comprar|reponer/.test(n)
@@ -202,68 +232,8 @@ export class BusinessAssistantService {
     companyId?: string,
     userName?: string,
   ): Promise<string> {
-    const structured = await this.insights.buildStructuredContext(companyId);
-    const apiKey = this.config.get<string>('OPENAI_API_KEY')?.trim();
-
-    if (!apiKey) {
-      return this.fallbackSessionGreeting(structured, userName);
-    }
-
-    const model =
-      this.config.get<string>('OPENAI_CHAT_MODEL')?.trim() || 'gpt-4o';
-
-    const first = userName?.trim().split(/\s+/)[0] ?? '';
-    const system = `Eres VOS IA, el gerente digital del negocio. El usuario acaba de abrir el chat en la app.${first ? ` Se llama ${first}: saludalo por su nombre de pila.` : ''}
-
-Genera un saludo inicial cálido y profesional en español colombiano (tuteo respetuoso).
-
-REGLAS:
-- Usa SOLO datos de DATOS_JSON. No inventes cifras.
-- Menciona el nombre de la empresa.${first ? ` Primera línea: saludo a ${first}.` : ''}
-- Incluye 2 o 3 datos vivos relevantes (ventas de hoy, alertas de inventario, pedidos web o tareas pendientes) si existen en los datos.
-- Si hoy no hay ventas aún, dilo con tono constructivo y sugiere revisar inventario o pedidos.
-- Invita a preguntar lo que necesite (ventas, compras, personal, clientes, finanzas).
-- Máximo 10 líneas. Primera línea con **negrita** en el saludo o dato clave.
-- Usa viñetas • para highlights.
-- Cierra con una pregunta abierta y útil.
-- No digas que eres GPT ni un modelo de lenguaje.`;
-
-    try {
-      const res = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify({
-          model,
-          temperature: 0.55,
-          max_tokens: 500,
-          messages: [
-            { role: 'system', content: system },
-            {
-              role: 'user',
-              content: `DATOS_JSON:\n${JSON.stringify(structured, null, 2)}`,
-            },
-          ],
-        }),
-      });
-      if (!res.ok) {
-        const detail = await res.text().catch(() => '');
-        this.logger.warn(
-          `OpenAI greeting ${res.status}: ${detail.slice(0, 180)}`,
-        );
-        return this.fallbackSessionGreeting(structured, userName);
-      }
-      const data = (await res.json()) as {
-        choices?: { message?: { content?: string } }[];
-      };
-      const reply = data.choices?.[0]?.message?.content?.trim();
-      return reply || this.fallbackSessionGreeting(structured, userName);
-    } catch (err) {
-      this.logger.warn(`OpenAI greeting error: ${(err as Error).message}`);
-      return this.fallbackSessionGreeting(structured, userName);
-    }
+    const structured = await this.loadStructured(companyId);
+    return this.fallbackSessionGreeting(structured, userName);
   }
 
   private fallbackSessionGreeting(
@@ -308,10 +278,7 @@ REGLAS:
     const model =
       this.config.get<string>('OPENAI_CHAT_MODEL')?.trim() || 'gpt-4o';
 
-    const [structured, narrative] = await Promise.all([
-      this.insights.buildStructuredContext(companyId),
-      this.insights.buildContextBundle(companyId),
-    ]);
+    const { structured, narrative } = await this.loadContext(companyId);
 
     const first = userName?.trim().split(/\s+/)[0];
     const system = `Eres VOS IA, el gerente digital del negocio dentro de la app. Conoces la operación al detalle y hablas con el dueño, gerente o equipo autorizado.${first ? ` El usuario se llama ${first}: trátelo por su nombre de pila cuando salude o dé recomendaciones.` : ''}
@@ -372,6 +339,7 @@ Máximo 14 líneas salvo que pidan un listado largo.`;
           'Content-Type': 'application/json',
           Authorization: `Bearer ${apiKey}`,
         },
+        signal: AbortSignal.timeout(12_000),
         body: JSON.stringify({
           model,
           temperature: 0.45,

@@ -260,6 +260,67 @@ export class BusinessInsightsService {
     return ['🛒 Conviene reponer / revisar:', ...lines].join('\n');
   }
 
+  async inventoryItemLookup(
+    companyId: string | undefined,
+    question: string,
+  ): Promise<string | null> {
+    const cid = companyId ?? this.defaultCompanyId();
+    const n = question
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/\p{M}/gu, '')
+      .trim();
+    if (
+      !/cuanto|cuanta|hay de|stock de|queda|quedan|tengo de|inventario de|existencia/.test(
+        n,
+      )
+    ) {
+      return null;
+    }
+
+    const items = await this.prisma.inventoryItem.findMany({
+      where: { companyId: cid, active: true },
+      select: { name: true, quantity: true, unit: true },
+      orderBy: { name: 'asc' },
+    });
+
+    const scored = items
+      .map((item) => {
+        const name = item.name
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/\p{M}/gu, '');
+        if (n.includes(name)) return { item, score: name.length + 20 };
+        const tokens = name.split(/[^a-z0-9]+/).filter((t) => t.length >= 4);
+        const hits = tokens.filter((t) => n.includes(t)).length;
+        if (hits === 0) return null;
+        return { item, score: hits * 10 + name.length / 10 };
+      })
+      .filter((row): row is { item: (typeof items)[number]; score: number } =>
+        Boolean(row),
+      )
+      .sort((a, b) => b.score - a.score);
+
+    if (scored.length === 0) return null;
+    const best = scored[0];
+    const close = scored.filter((row) => row.score >= best.score - 2).slice(0, 6);
+    if (close.length === 1 || best.score >= 24) {
+      const qty = Number(best.item.quantity);
+      return [
+        `📦 **${best.item.name}**`,
+        `Hay **${qty} ${best.item.unit}** en stock.`,
+      ].join('\n');
+    }
+
+    return [
+      '📦 Encontré varios ítems parecidos:',
+      ...close.map((row) => {
+        const qty = Number(row.item.quantity);
+        return `• ${row.item.name}: ${qty} ${row.item.unit}`;
+      }),
+    ].join('\n');
+  }
+
   async inventoryOverview(companyId?: string): Promise<string> {
     const cid = companyId ?? this.defaultCompanyId();
     const items = await this.prisma.inventoryItem.findMany({

@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -20,6 +21,23 @@ import {
   formatExpiryDate,
   parseExpiryDate,
 } from '../common/inventory-expiry';
+import {
+  defaultShelfLifeDays,
+  expiryDateFromShelfLife,
+  expirySoonDays,
+} from '../common/inventory-shelf-life';
+import {
+  inventorySearchHaystack,
+  matchesSearch,
+  normalizeSearch,
+} from '../common/inventory-search';
+import {
+  deriveBottleCount,
+  liquorFamilyForName,
+  reconcileLiquorFamilies,
+  roundBottleQty,
+  syncLiquorFamilyFromBottles,
+} from '../common/liquor-stock';
 
 type ListOpts = {
   page: number;
@@ -33,12 +51,53 @@ type ListOpts = {
   activeOnly?: boolean;
   behavior?: 'CONSUMABLE' | 'CAPITAL_ASSET';
   expiry?: 'expired' | 'soon';
+  view?: 'stock';
 };
 
 const itemInclude = {
   category: true,
   purchaseLot: true,
 } as const;
+
+type InventoryListRow = Prisma.InventoryItemGetPayload<{
+  include: typeof itemInclude;
+}>;
+
+type StockListRow = InventoryListRow & {
+  displayName?: string;
+  bottleCount?: number;
+  groupedBottleMl?: number | null;
+};
+
+function clampReportDays(daysRaw?: number): number {
+  if (daysRaw == null || !Number.isFinite(daysRaw)) return 14;
+  return Math.min(30, Math.max(7, Math.round(daysRaw)));
+}
+
+function roundQty(n: number): number {
+  return Math.round(n * 10000) / 10000;
+}
+
+function roundMoney(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+function bogotaDayKey(value: Date): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Bogota',
+  }).format(value);
+}
+
+function expiryStatus(
+  day: string | null,
+  shelfLifeDays?: number | null,
+): 'expired' | 'soon' | 'ok' | null {
+  if (!day) return null;
+  const today = bogotaTodayKey();
+  if (day < today) return 'expired';
+  if (day <= addDaysKey(today, expirySoonDays(shelfLifeDays))) return 'soon';
+  return 'ok';
+}
 
 @Injectable()
 export class PlatformInventoryService {
@@ -54,14 +113,6 @@ export class PlatformInventoryService {
 
     if (opts.activeOnly !== false) {
       where.active = true;
-    }
-
-    if (opts.search?.trim()) {
-      const q = opts.search.trim();
-      where.OR = [
-        { name: { contains: q, mode: 'insensitive' } },
-        { lotLabel: { contains: q, mode: 'insensitive' } },
-      ];
     }
 
     if (opts.categoryId?.trim()) {
@@ -85,17 +136,86 @@ export class PlatformInventoryService {
     return where;
   }
 
+  private searchHaystack(row: InventoryListRow): string {
+    const family = liquorFamilyForName(row.name);
+    return inventorySearchHaystack([
+      row.name,
+      family?.displayName,
+      family?.members.join(' '),
+      row.unit,
+      row.lotLabel,
+      row.category?.name,
+      row.bottleMl ?? family?.bottleMl,
+      family || row.bottleMl ? 'botella ml licor' : '',
+    ]);
+  }
+
+  private groupStockRows(rows: InventoryListRow[]): StockListRow[] {
+    const usedFamilies = new Set<string>();
+    const grouped: StockListRow[] = [];
+
+    for (const row of rows) {
+      const family = liquorFamilyForName(row.name);
+      if (!family) {
+        grouped.push(row);
+        continue;
+      }
+      if (usedFamilies.has(family.key)) continue;
+      usedFamilies.add(family.key);
+      const members = rows.filter(
+        (item) => liquorFamilyForName(item.name)?.key === family.key,
+      );
+      const canonical =
+        family.canonical
+          .map((name) =>
+            members.find(
+              (item) => normalizeSearch(item.name) === normalizeSearch(name),
+            ),
+          )
+          .find(Boolean) ?? members[0];
+      const bottleMl = canonical.bottleMl ?? family.bottleMl;
+      const bottleCount = roundBottleQty(
+        deriveBottleCount(
+          members.map((item) => ({
+            quantity: Number(item.quantity),
+            unit: item.unit,
+          })),
+          bottleMl,
+        ),
+      );
+      grouped.push({
+        ...canonical,
+        displayName: family.displayName,
+        bottleCount,
+        groupedBottleMl: bottleMl,
+      });
+    }
+
+    return grouped.sort((a, b) =>
+      (a.displayName ?? a.name).localeCompare(b.displayName ?? b.name, 'es'),
+    );
+  }
+
   async findAll(tenant: TenantContext, opts: ListOpts) {
     const page = Math.max(1, opts.page);
     const limit = Math.min(Math.max(1, opts.limit), 1000);
     const skip = (page - 1) * limit;
-    const where = this.buildWhere(tenant, opts);
+    const where = this.buildWhere(tenant, {
+      ...opts,
+      availability: opts.view === 'stock' ? undefined : opts.availability,
+    });
 
     let rows = await this.prisma.inventoryItem.findMany({
       where,
       orderBy: { name: 'asc' },
       include: itemInclude,
     });
+
+    if (opts.view !== 'stock' && opts.search?.trim()) {
+      rows = rows.filter((row) =>
+        matchesSearch(this.searchHaystack(row), opts.search ?? ''),
+      );
+    }
 
     if (opts.belowMinimum) {
       rows = rows.filter((row) => {
@@ -105,18 +225,40 @@ export class PlatformInventoryService {
     }
 
     if (opts.expiry === 'expired' || opts.expiry === 'soon') {
-      const today = bogotaTodayKey();
-      const soonLimit = addDaysKey(today, 7);
       rows = rows.filter((row) => {
-        const day = formatExpiryDate(row.expiresAt);
-        if (!day) return false;
-        if (opts.expiry === 'expired') return day < today;
-        return day >= today && day <= soonLimit;
+        const status = expiryStatus(
+          formatExpiryDate(row.expiresAt),
+          row.shelfLifeDays,
+        );
+        return status === opts.expiry;
       });
     }
 
-    const total = rows.length;
-    const pageRows = rows.slice(skip, skip + limit);
+    const prepared: StockListRow[] =
+      opts.view === 'stock'
+        ? this.groupStockRows(rows)
+            .filter((row) =>
+              opts.search?.trim()
+                ? matchesSearch(
+                    inventorySearchHaystack([
+                      this.searchHaystack(row),
+                      row.displayName,
+                    ]),
+                    opts.search ?? '',
+                  )
+                : true,
+            )
+            .filter((row) => {
+              const qty =
+                row.bottleCount != null ? row.bottleCount : Number(row.quantity);
+              if (opts.availability === 'available') return qty > 0;
+              if (opts.availability === 'depleted') return qty <= 0;
+              return true;
+            })
+        : rows;
+
+    const total = prepared.length;
+    const pageRows = prepared.slice(skip, skip + limit);
     const movements = opts.includeStats
       ? await loadMovementStats(
           this.prisma,
@@ -126,12 +268,21 @@ export class PlatformInventoryService {
       : null;
 
     return {
-      data: pageRows.map((row) =>
-        mapInventoryItem(row, {
+      data: pageRows.map((row) => {
+        const mapped = mapInventoryItem(row, {
           includeStats: opts.includeStats,
           movements: movements?.get(row.id),
-        }),
-      ),
+        });
+        if (opts.view !== 'stock' || row.bottleCount == null) return mapped;
+        return {
+          ...mapped,
+          name: row.displayName ?? mapped.name,
+          quantity: String(roundBottleQty(row.bottleCount)),
+          unit: 'botella',
+          bottleMl: row.groupedBottleMl ?? mapped.bottleMl,
+          bottleCount: row.bottleCount,
+        };
+      }),
       meta: {
         page,
         limit,
@@ -140,6 +291,34 @@ export class PlatformInventoryService {
         hasNextPage: skip + pageRows.length < total,
       },
     };
+  }
+
+  private async assertUniqueItem(
+    tenant: TenantContext,
+    name: string,
+    unit: string,
+    excludeId?: string,
+  ) {
+    const wantedName = normalizeSearch(name);
+    const wantedUnit = normalizeSearch(unit);
+    const existing = await this.prisma.inventoryItem.findMany({
+      where: {
+        companyId: tenant.companyId,
+        active: true,
+        ...(excludeId ? { id: { not: excludeId } } : {}),
+      },
+      select: { id: true, name: true, unit: true },
+    });
+    const clash = existing.find(
+      (item) =>
+        normalizeSearch(item.name) === wantedName &&
+        normalizeSearch(item.unit) === wantedUnit,
+    );
+    if (clash) {
+      throw new ConflictException(
+        `Ya existe ${clash.name} en ${clash.unit}. Use ese ítem en lugar de crear otro.`,
+      );
+    }
   }
 
   async listCategories(tenant: TenantContext) {
@@ -198,14 +377,209 @@ export class PlatformInventoryService {
     });
   }
 
+  async findReport(tenant: TenantContext, id: string, daysRaw?: number) {
+    const days = clampReportDays(daysRaw);
+    const row = await this.prisma.inventoryItem.findFirst({
+      where: { id, companyId: tenant.companyId },
+      include: itemInclude,
+    });
+    if (!row) throw new NotFoundException('Ítem de inventario no encontrado');
+
+    const today = bogotaTodayKey();
+    const fromDay = addDaysKey(today, -(days - 1));
+    const fromInstant = new Date(`${fromDay}T00:00:00-05:00`);
+
+    const [movementsMap, windowMoves, recentMoves, recipeRows] =
+      await Promise.all([
+        loadMovementStats(this.prisma, tenant.companyId, [row.id]),
+        this.prisma.stockMove.findMany({
+          where: {
+            companyId: tenant.companyId,
+            inventoryItemId: row.id,
+            createdAt: { gte: fromInstant },
+          },
+          orderBy: { createdAt: 'asc' },
+          select: {
+            type: true,
+            quantity: true,
+            createdAt: true,
+          },
+        }),
+        this.prisma.stockMove.findMany({
+          where: { companyId: tenant.companyId, inventoryItemId: row.id },
+          orderBy: { createdAt: 'desc' },
+          take: 12,
+          select: {
+            id: true,
+            type: true,
+            quantity: true,
+            qtyBefore: true,
+            unit: true,
+            note: true,
+            createdAt: true,
+          },
+        }),
+        this.prisma.recipeIngredient.findMany({
+          where: {
+            inventoryItemId: row.id,
+            recipe: { companyId: tenant.companyId },
+          },
+          include: {
+            recipe: {
+              select: {
+                product: { select: { id: true, name: true, status: true } },
+              },
+            },
+          },
+          orderBy: { sortOrder: 'asc' },
+        }),
+      ]);
+
+    const qty = Number(row.quantity);
+    const min = row.minStock != null ? Number(row.minStock) : null;
+    const unitCost = Number(row.unitCost);
+    const windowDelta = windowMoves.reduce(
+      (sum, move) => sum + Number(move.quantity),
+      0,
+    );
+    let runningQty = qty - windowDelta;
+    const byDay = new Map<
+      string,
+      { inQty: number; outQty: number; moves: number }
+    >();
+    let periodIn = 0;
+    let periodOut = 0;
+    let periodWaste = 0;
+    let periodSales = 0;
+    let periodPurchase = 0;
+
+    for (const move of windowMoves) {
+      const day = bogotaDayKey(move.createdAt);
+      const bucket = byDay.get(day) ?? { inQty: 0, outQty: 0, moves: 0 };
+      const delta = Number(move.quantity);
+      if (delta >= 0) {
+        bucket.inQty += delta;
+        periodIn += delta;
+      } else {
+        bucket.outQty += Math.abs(delta);
+        periodOut += Math.abs(delta);
+      }
+      bucket.moves += 1;
+      byDay.set(day, bucket);
+      if (move.type === StockMoveType.WASTE) periodWaste += Math.abs(delta);
+      if (move.type === StockMoveType.SALE) periodSales += Math.abs(delta);
+      if (move.type === StockMoveType.PURCHASE) periodPurchase += delta;
+    }
+
+    const trend: {
+      day: string;
+      quantity: number;
+      inQty: number;
+      outQty: number;
+    }[] = [];
+    for (let i = 0; i < days; i++) {
+      const day = addDaysKey(fromDay, i);
+      const bucket = byDay.get(day);
+      if (bucket) runningQty += bucket.inQty - bucket.outQty;
+      trend.push({
+        day,
+        quantity: roundQty(runningQty),
+        inQty: roundQty(bucket?.inQty ?? 0),
+        outQty: roundQty(bucket?.outQty ?? 0),
+      });
+    }
+
+    const dailyUse = periodOut / days;
+    const daysCover =
+      dailyUse > 0 && qty > 0 ? roundQty(qty / dailyUse) : null;
+    const expiry = formatExpiryDate(row.expiresAt);
+
+    return {
+      item: mapInventoryItem(row, {
+        includeStats: true,
+        movements: movementsMap.get(row.id),
+      }),
+      snapshot: {
+        quantity: roundQty(qty),
+        unit: row.unit,
+        unitCost: roundMoney(unitCost),
+        stockValue: roundMoney(qty * unitCost),
+        minStock: min,
+        belowMinimum: min != null && qty <= min,
+        depleted: qty <= 0,
+        expiresAt: expiry,
+        expiryStatus: expiryStatus(expiry, row.shelfLifeDays),
+        shelfLifeDays: row.shelfLifeDays ?? null,
+        daysCover,
+        dailyUse: roundQty(dailyUse),
+        bottleMl: row.bottleMl ?? liquorFamilyForName(row.name)?.bottleMl ?? null,
+        bottleCount: (() => {
+          const count = mapInventoryItem(row).bottleCount;
+          return count == null ? null : roundBottleQty(count);
+        })(),
+      },
+      period: {
+        days,
+        from: fromDay,
+        to: today,
+        received: roundQty(periodPurchase),
+        consumedViaSales: roundQty(periodSales),
+        waste: roundQty(periodWaste),
+        inQty: roundQty(periodIn),
+        outQty: roundQty(periodOut),
+      },
+      trend,
+      recentMoves: recentMoves.map((move) => {
+        const delta = Number(move.quantity);
+        const before =
+          move.qtyBefore != null ? Number(move.qtyBefore) : null;
+        return {
+          id: move.id,
+          type: move.type,
+          quantity: roundQty(delta),
+          qtyBefore: before != null ? roundQty(before) : null,
+          qtyAfter:
+            before != null ? roundQty(before + delta) : null,
+          unit: move.unit,
+          note: move.note,
+          createdAt: move.createdAt.toISOString(),
+        };
+      }),
+      recipes: recipeRows.map((ing) => ({
+        productId: ing.recipe.product.id,
+        productName: ing.recipe.product.name,
+        productStatus: ing.recipe.product.status,
+        quantity: Number(ing.quantity),
+        unit: ing.unit,
+      })),
+    };
+  }
+
   async create(tenant: TenantContext, dto: CreateInventoryItemDto) {
     if (dto.categoryId) {
       await this.ensureCategory(tenant, dto.categoryId);
     }
 
+    await this.assertUniqueItem(tenant, dto.name, dto.unit);
+
+    const category = dto.categoryId
+      ? await this.prisma.productCategory.findFirst({
+          where: { id: dto.categoryId, companyId: tenant.companyId },
+          select: { name: true },
+        })
+      : null;
+    const shelfLifeDays =
+      dto.shelfLifeDays !== undefined
+        ? dto.shelfLifeDays
+        : defaultShelfLifeDays(dto.name, category?.name);
+
     let expiresAt: Date | null = null;
     try {
-      expiresAt = parseExpiryDate(dto.expiresAt) ?? null;
+      const expiryRaw =
+        dto.expiresAt !== undefined
+          ? dto.expiresAt
+          : expiryDateFromShelfLife(shelfLifeDays);
+      expiresAt = parseExpiryDate(expiryRaw) ?? null;
     } catch {
       throw new BadRequestException('Fecha de vencimiento inválida.');
     }
@@ -222,6 +596,11 @@ export class PlatformInventoryService {
           dto.minStock != null ? new Prisma.Decimal(dto.minStock) : null,
         lotLabel: dto.lot?.trim() || null,
         expiresAt,
+        shelfLifeDays,
+        bottleMl:
+          dto.bottleMl ??
+          liquorFamilyForName(dto.name)?.bottleMl ??
+          null,
         behavior: dto.behavior ?? 'CONSUMABLE',
         active: true,
       },
@@ -243,6 +622,15 @@ export class PlatformInventoryService {
 
     if (dto.categoryId) {
       await this.ensureCategory(tenant, dto.categoryId);
+    }
+
+    if (dto.name !== undefined || dto.unit !== undefined) {
+      await this.assertUniqueItem(
+        tenant,
+        dto.name ?? existing.name,
+        dto.unit ?? existing.unit,
+        existing.id,
+      );
     }
 
     const data: Prisma.InventoryItemUpdateInput = {};
@@ -275,11 +663,22 @@ export class PlatformInventoryService {
         throw new BadRequestException('Fecha de vencimiento inválida.');
       }
     }
+    if (dto.shelfLifeDays !== undefined) data.shelfLifeDays = dto.shelfLifeDays;
+    if (dto.bottleMl !== undefined) data.bottleMl = dto.bottleMl;
     if (dto.behavior !== undefined) data.behavior = dto.behavior;
     if (dto.active !== undefined) data.active = dto.active;
 
+    const family = liquorFamilyForName(existing.name);
     const row = await this.prisma.$transaction(async (tx) => {
-      if (quantityDelta != null && !quantityDelta.isZero()) {
+      if (dto.asBottles && dto.quantity !== undefined && family) {
+        await syncLiquorFamilyFromBottles(
+          tx,
+          tenant.companyId,
+          family,
+          dto.quantity,
+          'Ajuste de botellas',
+        );
+      } else if (quantityDelta != null && !quantityDelta.isZero()) {
         await applyStockDelta(tx, {
           companyId: tenant.companyId,
           inventoryItemId: id,
@@ -288,6 +687,14 @@ export class PlatformInventoryService {
           userId: tenant.userId,
           note: 'Ajuste manual de cantidad',
         });
+        if (family) {
+          await reconcileLiquorFamilies(
+            tx,
+            tenant.companyId,
+            [id],
+            'Ajuste de familia de licor',
+          );
+        }
       }
       if (Object.keys(data).length === 0) {
         return tx.inventoryItem.findFirstOrThrow({
@@ -295,11 +702,33 @@ export class PlatformInventoryService {
           include: itemInclude,
         });
       }
-      return tx.inventoryItem.update({
+      const updated = await tx.inventoryItem.update({
         where: { id },
         data,
         include: itemInclude,
       });
+      if (
+        family &&
+        (dto.expiresAt !== undefined || dto.shelfLifeDays !== undefined)
+      ) {
+        await tx.inventoryItem.updateMany({
+          where: {
+            companyId: tenant.companyId,
+            active: true,
+            name: { in: family.members },
+            id: { not: id },
+          },
+          data: {
+            ...(dto.expiresAt !== undefined
+              ? { expiresAt: updated.expiresAt }
+              : {}),
+            ...(dto.shelfLifeDays !== undefined
+              ? { shelfLifeDays: updated.shelfLifeDays }
+              : {}),
+          },
+        });
+      }
+      return updated;
     });
 
     return this.withMovementStats(tenant, row);
@@ -327,16 +756,35 @@ export class PlatformInventoryService {
         where: { id, companyId: tenant.companyId },
       });
       if (!existing) throw new NotFoundException('Ítem de inventario no encontrado');
-      const delta = target.minus(existing.quantity);
-      if (!delta.isZero()) {
-        await applyStockDelta(tx, {
-          companyId: tenant.companyId,
-          inventoryItemId: id,
-          type: StockMoveType.COUNT,
-          delta,
-          userId: tenant.userId,
-          note: dto.note?.trim() || 'Conteo físico',
-        });
+      const family = liquorFamilyForName(existing.name);
+      if (dto.asBottles && family) {
+        await syncLiquorFamilyFromBottles(
+          tx,
+          tenant.companyId,
+          family,
+          Number(target),
+          dto.note?.trim() || 'Conteo físico de botellas',
+        );
+      } else {
+        const delta = target.minus(existing.quantity);
+        if (!delta.isZero()) {
+          await applyStockDelta(tx, {
+            companyId: tenant.companyId,
+            inventoryItemId: id,
+            type: StockMoveType.COUNT,
+            delta,
+            userId: tenant.userId,
+            note: dto.note?.trim() || 'Conteo físico',
+          });
+        }
+        if (family) {
+          await reconcileLiquorFamilies(
+            tx,
+            tenant.companyId,
+            [id],
+            'Ajuste de familia de licor',
+          );
+        }
       }
       return tx.inventoryItem.findFirstOrThrow({
         where: { id },
@@ -362,6 +810,39 @@ export class PlatformInventoryService {
         where: { id, companyId: tenant.companyId },
       });
       if (!existing) throw new NotFoundException('Ítem de inventario no encontrado');
+      const family = liquorFamilyForName(existing.name);
+      if (dto.asBottles && family) {
+        const members = await tx.inventoryItem.findMany({
+          where: {
+            companyId: tenant.companyId,
+            active: true,
+            name: { in: family.members },
+          },
+          select: { quantity: true, unit: true },
+        });
+        const current = deriveBottleCount(
+          members.map((item) => ({
+            quantity: Number(item.quantity),
+            unit: item.unit,
+          })),
+          family.bottleMl,
+        );
+        const next = outbound ? current - Number(qty) : current + Number(qty);
+        if (next < 0) {
+          throw new BadRequestException('No hay suficientes botellas.');
+        }
+        await syncLiquorFamilyFromBottles(
+          tx,
+          tenant.companyId,
+          family,
+          next,
+          dto.note?.trim() || (type === StockMoveType.WASTE ? 'Merma' : 'Ajuste'),
+        );
+        return tx.inventoryItem.findFirstOrThrow({
+          where: { id },
+          include: itemInclude,
+        });
+      }
       const applied = await applyStockDelta(tx, {
         companyId: tenant.companyId,
         inventoryItemId: id,
@@ -372,6 +853,14 @@ export class PlatformInventoryService {
       });
       if (!applied) {
         throw new BadRequestException('No se pudo registrar el movimiento.');
+      }
+      if (family) {
+        await reconcileLiquorFamilies(
+          tx,
+          tenant.companyId,
+          [id],
+          'Ajuste de familia de licor',
+        );
       }
       return tx.inventoryItem.findFirstOrThrow({
         where: { id },
@@ -420,7 +909,7 @@ export class PlatformInventoryService {
       }
     >();
     for (const item of items) {
-      const key = `${item.name.trim().toLowerCase()}::${item.unit.trim().toLowerCase()}`;
+      const key = `${normalizeSearch(item.name)}::${normalizeSearch(item.unit)}`;
       const group = groups.get(key) ?? {
         name: item.name.trim(),
         unit: item.unit.trim() || 'und',
@@ -457,7 +946,7 @@ export class PlatformInventoryService {
     });
     const groups = new Map<string, typeof items>();
     for (const item of items) {
-      const key = `${item.name.trim().toLowerCase()}::${item.unit.trim().toLowerCase()}`;
+      const key = `${normalizeSearch(item.name)}::${normalizeSearch(item.unit)}`;
       const list = groups.get(key) ?? [];
       list.push(item);
       groups.set(key, list);

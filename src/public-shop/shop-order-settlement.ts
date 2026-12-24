@@ -1,6 +1,7 @@
 import { Prisma, SaleSource, ShopOrderStatus, ShopPaymentMethod } from '@prisma/client';
 import type { PrismaService } from '../prisma/prisma.service';
 import { applySaleRecipeStock } from '../common/stock-ledger';
+import { reconcileLiquorAfterSale } from '../common/liquor-stock';
 import {
   buildSaleInvoicePdf,
   formatSaleReceiptText,
@@ -104,6 +105,7 @@ export async function settleShopOrderAsSale(
         quantity: new Prisma.Decimal(line.quantity),
       })),
     });
+    await reconcileLiquorAfterSale(tx, order.companyId, sale.id);
 
     await tx.shopOrder.update({
       where: { id: order.id },
