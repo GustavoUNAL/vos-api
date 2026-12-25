@@ -15,6 +15,7 @@ import type { AnalyticsGranularity } from './analytics-period';
 import { canAccessFinancialPlan } from './break-even.math';
 import { BreakEvenService } from './break-even.service';
 import { PlatformAnalyticsService } from './platform-analytics.service';
+import { StockCapacityService } from './stock-capacity.service';
 
 @UseGuards(JwtAuthGuard, TenantGuard, PermissionsGuard)
 @Controller('analytics')
@@ -22,7 +23,19 @@ export class PlatformAnalyticsController {
   constructor(
     private readonly analyticsService: PlatformAnalyticsService,
     private readonly breakEvenService: BreakEvenService,
+    private readonly stockCapacityService: StockCapacityService,
   ) {}
+
+  @Get('stock-capacity')
+  @RequirePermissions('finance.view')
+  stockCapacity(@CurrentTenant() tenant: TenantContext) {
+    if (!canAccessFinancialPlan(tenant.role)) {
+      throw new ForbiddenException(
+        'El plan financiero es solo para dueños y administración',
+      );
+    }
+    return this.stockCapacityService.getHotDogCapacity(tenant);
+  }
 
   @Get('break-even')
   @RequirePermissions('finance.view')

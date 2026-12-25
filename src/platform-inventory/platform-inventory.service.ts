@@ -663,7 +663,17 @@ export class PlatformInventoryService {
         throw new BadRequestException('Fecha de vencimiento inválida.');
       }
     }
-    if (dto.shelfLifeDays !== undefined) data.shelfLifeDays = dto.shelfLifeDays;
+    if (dto.shelfLifeDays !== undefined) {
+      data.shelfLifeDays = dto.shelfLifeDays;
+      if (dto.expiresAt === undefined) {
+        try {
+          data.expiresAt =
+            parseExpiryDate(expiryDateFromShelfLife(dto.shelfLifeDays)) ?? null;
+        } catch {
+          throw new BadRequestException('Fecha de vencimiento inválida.');
+        }
+      }
+    }
     if (dto.bottleMl !== undefined) data.bottleMl = dto.bottleMl;
     if (dto.behavior !== undefined) data.behavior = dto.behavior;
     if (dto.active !== undefined) data.active = dto.active;
@@ -719,7 +729,7 @@ export class PlatformInventoryService {
             id: { not: id },
           },
           data: {
-            ...(dto.expiresAt !== undefined
+            ...(dto.expiresAt !== undefined || dto.shelfLifeDays !== undefined
               ? { expiresAt: updated.expiresAt }
               : {}),
             ...(dto.shelfLifeDays !== undefined
